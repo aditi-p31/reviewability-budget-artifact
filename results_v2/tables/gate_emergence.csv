@@ -1,0 +1,7 @@
+gate,gated_at_checkpoint,gated_cumulative,first_gate_after_opening,share_of_cumulative_emerging_later
+hard_gate,3666,5550,1904,0.34306306306306306
+touches_auth,461,1060,599,0.5650943396226416
+touches_migration,285,612,327,0.5343137254901961
+touches_ci,745,1606,861,0.5361145703611457
+touches_dependencies,1712,3091,1379,0.44613393723714007
+test_deletion_flag,806,1478,705,0.4769959404600812

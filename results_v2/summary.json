@@ -11,91 +11,99 @@
     "instant_merges": 9546,
     "closed_noninstant": 21738,
     "with_nonempty_commit_features": 33078,
-    "analysis_cohort_closed_noninstant": 21278,
+    "closed_noninstant_with_features": 21278,
     "excluded_no_nonempty_commit": 460,
-    "opened_by_later_commit": 3351,
-    "single_commit_sensitivity_cohort": 10959,
-    "high_effort_prs": 4218,
-    "prs_with_any_feedback": 6876,
-    "cohort_repositories": 2262
+    "ordering_timeline_events": 325500,
+    "ordering_timestamped_events": 229900,
+    "ordering_out_of_order_adjacent_pairs": 4,
+    "ordering_opening_commit_located": 21160,
+    "ordering_snapshot_precedes_feedback": 20819,
+    "excluded_unorderable": 118,
+    "excluded_feedback_before_snapshot": 341,
+    "analysis_cohort_closed_noninstant": 20819,
+    "opened_by_later_commit": 3050,
+    "single_commit_sensitivity_cohort": 10914,
+    "high_effort_prs": 3820,
+    "prs_with_any_feedback": 6429,
+    "cohort_repositories": 2222
   },
   "primary_outcome": {
     "definition": "at least two observed human feedback events",
-    "positive_rate": 0.1982329166275026
+    "positive_rate": 0.1834862385321101
   },
   "models": {
     "Context-only model": {
-      "roc_auc": 0.8153125984934773,
-      "average_precision": 0.5192744426535826,
-      "brier_score": 0.11698951730438788
+      "roc_auc": 0.805683973094814,
+      "average_precision": 0.4626076328981238,
+      "brier_score": 0.11591638842004151
     },
     "Size-only model": {
-      "roc_auc": 0.814082135291335,
-      "average_precision": 0.5189826607399505,
-      "brier_score": 0.11711975598851422
+      "roc_auc": 0.8036180754704081,
+      "average_precision": 0.4612600309577261,
+      "brier_score": 0.11598080664698908
     },
     "Size + topology model": {
-      "roc_auc": 0.8184212332898086,
-      "average_precision": 0.5338723688629223,
-      "brier_score": 0.11692906355979688
+      "roc_auc": 0.8089352268642842,
+      "average_precision": 0.4708438542361667,
+      "brier_score": 0.11549784152932839
     },
     "Learned reviewability model": {
-      "roc_auc": 0.8199185009035691,
-      "average_precision": 0.5336654780516903,
-      "brier_score": 0.11739601655151176
+      "roc_auc": 0.8095114002702346,
+      "average_precision": 0.47208312681702874,
+      "brier_score": 0.11619857058809298
     }
   },
   "within_repo_auc_summary": {
     "Context-only model": {
-      "count": 208,
-      "mean": 0.5292197961686408,
+      "count": 200,
+      "mean": 0.5269598796828734,
       "median": 0.5
     },
     "Learned reviewability model": {
-      "count": 208,
-      "mean": 0.5781698895743653,
-      "median": 0.5560169804355851
+      "count": 200,
+      "mean": 0.5717950169240269,
+      "median": 0.5502352150537635
     },
     "Size + topology model": {
-      "count": 208,
-      "mean": 0.5647158973241712,
-      "median": 0.5488095238095239
+      "count": 200,
+      "mean": 0.5697843396331495,
+      "median": 0.5631648936170213
     },
     "Size-only model": {
-      "count": 208,
-      "mean": 0.4944175191662523,
-      "median": 0.477960102960103
+      "count": 200,
+      "mean": 0.5015348224738143,
+      "median": 0.477967390164622
     }
   },
   "auc_increments": {
     "full_minus_size": {
-      "difference": 0.005836365612234107,
-      "ci_low": 0.0001797661450882088,
-      "ci_high": 0.01315782357276594,
+      "difference": 0.005893324799826516,
+      "ci_low": -0.0006987109692700971,
+      "ci_high": 0.014000479146323528,
       "bootstrap_replicates": 2000
     },
     "full_minus_context": {
-      "difference": 0.004605902410091844,
-      "ci_low": -0.0012325602217626464,
-      "ci_high": 0.012053178369469578,
+      "difference": 0.003827427175420617,
+      "ci_low": -0.004994564381922059,
+      "ci_high": 0.013474520237207329,
       "bootstrap_replicates": 2000
     },
     "size_minus_context": {
-      "difference": -0.0012304632021422623,
-      "ci_low": -0.0030374721468341,
-      "ci_high": 4.662011223357757e-05,
+      "difference": -0.002065897624405899,
+      "ci_low": -0.00547887488469766,
+      "ci_high": 0.00012135998408341614,
       "bootstrap_replicates": 2000
     }
   },
   "static_points_tie_break_coverage_at_20pct": {
-    "size_desc": 0.22527916654192737,
-    "size_asc": 0.21989042900338293,
-    "random": 0.22677603808041194
+    "size_desc": 0.2127843761903113,
+    "size_asc": 0.2114685411544721,
+    "random": 0.2143426018906472
   },
   "hard_gate_v2": {
-    "flag_rate": 0.1771783062317887,
-    "high_effort_rate_flagged": 0.24297082228116712,
-    "high_effort_rate_not_flagged": 0.18859949737262965
+    "flag_rate": 0.1760891493347423,
+    "high_effort_rate_flagged": 0.22613202400436444,
+    "high_effort_rate_not_flagged": 0.17437183000058298
   },
   "limitations": [
     "AIDev does not provide commit timestamps; the first non-empty listed commit is an opening-snapshot proxy and may postdate early human feedback for agents that open placeholder commits.",

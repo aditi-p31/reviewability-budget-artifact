@@ -2,6 +2,35 @@
 
 This document records the executed analysis. It is not a preregistration; it was frozen after the schema audit and before manuscript interpretation was finalized.
 
+## Revision 4 (2026-08-21) — current analysis
+
+The primary cohort now requires that the opening snapshot verifiably precedes any human
+feedback, so that every feature is checkpoint-visible before the outcome can begin. AIDev has
+no commit timestamps, but `pr_timeline` preserves GitHub's event order (229,900 timestamped
+events, four adjacent pairs out of order within a PR). `run_analysis_v2.py` locates each
+candidate PR's opening commit among the `committed` events by hash and compares its row with
+the first `commented` or `reviewed` event by a `User` account other than the PR author; inline
+review comments belong to a review and become visible when it is submitted, so `reviewed`
+covers their timing. Per-PR record: `results_v2/tables/snapshot_ordering.csv`.
+
+Cohort flow (`results_v2/summary.json`, `cohort_flow`): 33,596 agent PRs; 31,284 closed;
+9,546 instant merges excluded; 21,738 closed non-instant; 460 without a non-empty listed
+commit excluded (16 with no commit rows); 21,278 candidates entering the ordering step;
+118 unorderable (opening commit not located) and 341 feedback-before-snapshot PRs (271 of
+them Copilot) excluded; **final cohort 20,819 PRs from 2,222 repositories**, 18.3% high effort.
+
+Additions decided before their results were seen (dated log in this file):
+single-source attribution models (agent-only, language-only, change-only) and outcome
+thresholds of 1/2/3/5 events (`decomposition_models.csv`, `outcome_thresholds.csv`);
+two-one-sided equivalence test of the full and context-only models at a 0.02 AUC margin
+(`equivalence_tost.csv`); gate emergence after the opening commit (`gate_emergence.csv`;
+only emergence counts are reported, gates are evaluated at the checkpoint by design);
+repository-adjusted gate contrast with repository fixed effects (`gate_repo_adjusted.csv`);
+dual-control escalation simulation under global and repository-local queues
+(`dual_control_sim.csv`). A final-diff gate evaluation was run and is not reported because it
+conditions on post-review diff content. Headline results before and after the cohort change
+moved by at most 0.01 AUC and one coverage point; every direction held.
+
 ## Revision 2 (2026-08-10) — SANER 2027 version
 
 An internal review of the v1 analysis found that 96.8% of Copilot pull requests open with a
@@ -35,34 +64,36 @@ Revision 2 (`run_analysis_v2.py`) changes, decided before observing v2 results:
 7. The primary >=2-events outcome is now also evaluated on every sensitivity cohort; the
    single-commit cohort is retained but labeled as conditioning on a post-outcome variable.
 
-## Research questions (v1 record below; v2 supersedes where noted)
+## Historical v1 record (superseded; kept for the Section V-A hazard comparison)
+
+### Research questions (v1)
 
 1. How well do checkpoint-visible size and context signals identify agent pull requests with high observed human-feedback effort on held-out repositories?
 2. Do change-topology and path signals add useful discrimination beyond size, agent, and repository language?
 3. At fixed escalation capacities, how much observed human-feedback activity do candidate policies cover?
 4. Can predicted review effort substitute for noncompensatory risk gates?
 
-## Dataset and cohort
+### Dataset and cohort (v1)
 
 - Dataset: AIDev, CC BY 4.0
 - Pinned revision: `4c65121fd48b495017d725014fe0e4cdb4b599e5`
 - Raw files are not redistributed; `download_aidev.sh` and `results/tables/data_manifest.csv` reproduce the snapshot.
 - Primary cohort: closed pull requests excluding merges completed in under 60 seconds, with usable first-commit file detail.
-- Primary N: 21,722 pull requests; 2,807 repositories represented in the source dataset.
+- Primary N (v1): 21,722 pull requests from 2,337 repositories (the 2,807 figure counts repositories in the source snapshot, not the cohort). Superseded by the Revision 4 cohort above.
 - Strict sensitivity cohort: 11,400 one-commit pull requests.
 
-## Outcomes
+### Outcomes (v1)
 
 - Human event: dataset `user_type == User` and event user is not the pull-request author.
 - Feedback-event count: issue comments + formal review submissions + inline review comments.
 - Primary binary endpoint: at least two feedback events (4,239 pull requests; 19.5%).
 - Sensitivities: any feedback and any formal human review.
 
-## Snapshot decision
+### Snapshot decision (v1)
 
 AIDev has commit identifiers but no commit timestamps. Aggregating every commit would incorporate changes that may follow review. The primary analysis therefore uses file details for the first listed commit as a conservative opening-snapshot proxy. The one-commit cohort is the strict check because its observed topology is not mixed with later commits. The manuscript does not describe the proxy as a reconstructed opening diff.
 
-## Models
+### Models (v1)
 
 - Fixed logistic regression; no hyperparameter search.
 - Five-fold stratified group cross-validation by repository.
@@ -70,7 +101,7 @@ AIDev has commit identifiers but no commit timestamps. Aggregating every commit 
 - Model 2: Model 1 plus module count, normalized module entropy, concentration, file-type diversity, path depth, and added/deleted-file fractions.
 - Model 3: Model 2 plus test/documentation/source ratios, generated-file fraction, sensitive-path flags, code-without-test, and test-deletion flags.
 
-## Evaluation
+### Evaluation (v1)
 
 - ROC-AUC, average precision, Brier score.
 - Precision, recall, and observed feedback-event coverage at 5%, 10%, 20%, and 30% escalation capacity.

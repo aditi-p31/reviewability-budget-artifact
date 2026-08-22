@@ -79,8 +79,18 @@ def main():
     arrow(ax, (0.745, 0.725), (0.805, 0.57))
     arrow(ax, (0.745, 0.365), (0.805, 0.47))
 
-    ax.text(0.385, 0.535, "Two independent decisions", ha="center", fontsize=10.5, weight="bold", color="#17324D")
     ax.plot([0.25, 0.76], [0.535, 0.535], color="#CFD8DC", linewidth=1.2, linestyle="--")
+    ax.text(
+        0.505,
+        0.535,
+        "Two independent decisions",
+        ha="center",
+        va="center",
+        fontsize=10.5,
+        weight="bold",
+        color="#17324D",
+        bbox=dict(facecolor="white", edgecolor="none", pad=2.0),
+    )
     fig.tight_layout(pad=0.5)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT, dpi=240, bbox_inches="tight")

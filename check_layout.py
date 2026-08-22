@@ -72,7 +72,7 @@ def check_pdf(path: str) -> list[str]:
                     ra = pymupdf.Rect(a[:4])
                     rb = pymupdf.Rect(b[:4])
                     inter = overlap_area(ra, rb)
-                    smaller = min(ra.get_area(), rb.get_area())
+                    smaller = min(ra.width * ra.height, rb.width * rb.height)
                     if smaller > 0 and inter / smaller > 0.35:
                         findings.append(
                             f"page {page_index}: text collision '{a[4][:20]}' overlaps '{b[4][:20]}'"
@@ -82,6 +82,32 @@ def check_pdf(path: str) -> list[str]:
                             break
                 if reported > 5:
                     break
+
+        # Pass 3: two-column pages. A word that starts in the left column and
+        # reaches into the right column's text range is an overflow (typically
+        # a table wider than \columnwidth), unless its block spans both columns
+        # (title, full-width figure captions).
+        mid = page.rect.width / 2.0
+        right_starts: dict[int, int] = {}
+        for w in words:
+            if w[0] > mid:
+                right_starts[int(w[0])] = right_starts.get(int(w[0]), 0) + 1
+        if right_starts and max(right_starts.values()) >= 5:
+            right_left = min(edge for edge, count in right_starts.items() if count >= 5)
+            blocks = {}
+            for b in page.get_text("blocks"):
+                blocks[b[5]] = (b[0], b[2])
+            reported_cross = 0
+            for w in words:
+                bx0, bx1 = blocks.get(w[5], (w[0], w[2]))
+                spans_both = bx0 < mid - 40 and bx1 > mid + 40
+                if w[0] < mid and w[2] > right_left - 0.5 and not spans_both:
+                    findings.append(
+                        f"page {page_index}: '{w[4][:30]}' crosses into the right column (x1={w[2]:.1f} >= {right_left:.1f})"
+                    )
+                    reported_cross += 1
+                    if reported_cross > 5:
+                        break
     return findings
 
 
@@ -99,6 +125,14 @@ def check_log(path: str) -> list[str]:
 
 if __name__ == "__main__":
     pdf = sys.argv[1]
+    # Refuse a stale PDF: if a .tex with the same stem is newer than the PDF,
+    # the compile did not run (or failed silently) and gating it is meaningless.
+    import os
+    stem = os.path.splitext(pdf)[0]
+    for cand in (stem + ".tex",):
+        if os.path.exists(cand) and os.path.getmtime(cand) > os.path.getmtime(pdf):
+            print(f"LAYOUT GATE: REFUSED - {cand} is newer than {pdf}; recompile first")
+            sys.exit(2)
     problems = check_pdf(pdf)
     if len(sys.argv) > 2:
         problems += [f"texlog: {p}" for p in check_log(sys.argv[2])]

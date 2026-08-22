@@ -187,7 +187,62 @@ def select_opening_commits(data_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     return opening_details, first_nonempty
 
 
-def load_cohort(data_dir: Path) -> tuple[pd.DataFrame, dict[str, int]]:
+
+def snapshot_ordering(data_dir: Path, cohort: pd.DataFrame) -> pd.DataFrame:
+    """Establish that the opening snapshot precedes the first human feedback event.
+
+    AIDev carries no commit timestamps, but pr_timeline preserves GitHub's event
+    order (the returned frame's ``attrs["ordering_stats"]`` counts timestamped events
+    and out-of-order adjacent pairs). Each PR's opening commit
+    is located by its sha among the timeline's ``committed`` events, and compared
+    in row order with the first ``commented``/``reviewed`` event by a human
+    (user_type ``User``) other than the PR author. Returns one row per cohort PR
+    with ``snapshot_precedes_feedback`` (True when no human feedback exists or
+    the opening commit comes first) and ``orderable`` (opening commit found).
+    """
+    tl = pd.read_parquet(data_dir / "pr_timeline.parquet").reset_index().rename(columns={"index": "row"})
+    commits = pd.read_parquet(data_dir / "pr_commits.parquet", columns=["pr_id", "sha"]).drop_duplicates()
+    commits["commit_order"] = commits.groupby("pr_id", sort=False).cumcount()
+    opening = cohort[["id", "opening_commit_order"]].merge(
+        commits, left_on=["id", "opening_commit_order"], right_on=["pr_id", "commit_order"], how="left"
+    )[["id", "sha"]]
+    committed = tl[tl["event"] == "committed"][["pr_id", "commit_id", "row"]]
+    opening = opening.merge(committed, left_on=["id", "sha"], right_on=["pr_id", "commit_id"], how="left")
+    opening = opening.groupby("id", as_index=False)["row"].min().rename(columns={"row": "commit_row"})
+
+    authors = pd.read_parquet(data_dir / "pull_request.parquet", columns=["id", "user"])
+    comments = pd.read_parquet(data_dir / "pr_comments.parquet", columns=["user", "user_type"])
+    reviews = pd.read_parquet(data_dir / "pr_reviews.parquet", columns=["user", "user_type"])
+    humans = set(comments.loc[comments["user_type"] == "User", "user"]) | set(
+        reviews.loc[reviews["user_type"] == "User", "user"]
+    )
+    feedback = tl[tl["event"].isin(["commented", "reviewed"])].merge(authors, left_on="pr_id", right_on="id", how="left")
+    feedback = feedback[(feedback["actor"] != feedback["user"]) & feedback["actor"].isin(humans)]
+    first_feedback = feedback.groupby("pr_id")["row"].min().rename("first_feedback_row")
+
+    out = cohort[["id"]].merge(opening, on="id", how="left")
+    out = out.merge(first_feedback, left_on="id", right_index=True, how="left")
+    out["orderable"] = out["commit_row"].notna()
+    out["snapshot_precedes_feedback"] = out["orderable"] & (
+        out["first_feedback_row"].isna() | (out["commit_row"] < out["first_feedback_row"])
+    )
+    out = out[["id", "orderable", "snapshot_precedes_feedback", "commit_row", "first_feedback_row"]]
+
+    # Ordering statistics: how many timeline events carry a timestamp, and how
+    # often consecutive timestamped events within a PR appear out of time order.
+    ts = pd.to_datetime(tl["created_at"], utc=True, errors="coerce")
+    stamped = tl.assign(ts=ts)[ts.notna()].sort_values("row")
+    prev_ts = stamped.groupby("pr_id")["ts"].shift()
+    out.attrs["ordering_stats"] = {
+        "timeline_events": int(len(tl)),
+        "timestamped_events": int(len(stamped)),
+        "out_of_order_adjacent_pairs": int((stamped["ts"] < prev_ts).sum()),
+        "opening_commit_located": int(out["orderable"].sum()),
+        "snapshot_precedes_feedback": int(out["snapshot_precedes_feedback"].sum()),
+    }
+    return out
+
+def load_cohort(data_dir: Path, ordering_out: Path | None = None) -> tuple[pd.DataFrame, dict[str, int]]:
     prs = pd.read_parquet(data_dir / "pull_request.parquet")
     prs["created_at"] = pd.to_datetime(prs["created_at"], utc=True, errors="coerce")
     prs["merged_at"] = pd.to_datetime(prs["merged_at"], utc=True, errors="coerce")
@@ -222,8 +277,22 @@ def load_cohort(data_dir: Path) -> tuple[pd.DataFrame, dict[str, int]]:
         "with_nonempty_commit_features": int(len(cohort)),
     }
     cohort = cohort[(cohort["state"] == "closed") & ~cohort["instant_merge"]].copy()
+    flow["closed_noninstant_with_features"] = int(len(cohort))
+    flow["excluded_no_nonempty_commit"] = flow["closed_noninstant"] - flow["closed_noninstant_with_features"]
+
+    # Primary cohort requires the opening snapshot to precede any human feedback,
+    # so that every feature is checkpoint-visible before the outcome can begin.
+    ordering = snapshot_ordering(data_dir, cohort)
+    if ordering_out is not None:
+        ordering_out.parent.mkdir(parents=True, exist_ok=True)
+        ordering.to_csv(ordering_out, index=False)
+    for key, value in ordering.attrs["ordering_stats"].items():
+        flow[f"ordering_{key}"] = value
+    cohort = cohort.merge(ordering[["id", "orderable", "snapshot_precedes_feedback"]], on="id", how="left")
+    flow["excluded_unorderable"] = int((~cohort["orderable"]).sum())
+    flow["excluded_feedback_before_snapshot"] = int((cohort["orderable"] & ~cohort["snapshot_precedes_feedback"]).sum())
+    cohort = cohort[cohort["snapshot_precedes_feedback"]].copy()
     flow["analysis_cohort_closed_noninstant"] = int(len(cohort))
-    flow["excluded_no_nonempty_commit"] = flow["closed_noninstant"] - flow["analysis_cohort_closed_noninstant"]
     flow["opened_by_later_commit"] = int((cohort["opening_commit_order"] > 0).sum())
     flow["single_commit_sensitivity_cohort"] = int((cohort["commit_count"] == 1).sum())
     flow["high_effort_prs"] = int(cohort["high_effort"].sum())
@@ -515,6 +584,37 @@ def gate_queue_overlap(
     return pd.DataFrame(rows)
 
 
+
+def gate_emergence(cohort: pd.DataFrame, data_dir: Path) -> pd.DataFrame:
+    """How many gated PRs acquire their first gate after the opening commit.
+
+    Path gates are recomputed over every file touched in any commit of the PR
+    and compared with the checkpoint (opening-snapshot) gates. Only the
+    emergence counts are reported: gates that appear in later commits are
+    partly responses to review, so they are not decision-time information and
+    are not used for the attention or policy analyses.
+    """
+    details = pd.read_parquet(
+        data_dir / "pr_commit_details.parquet",
+        columns=["pr_id", "filename", "status", "additions", "deletions"],
+    )
+    details = details[details["pr_id"].isin(cohort["id"])]
+    cumulative = aggregate_change_features(details)
+    gates = ["hard_gate", "touches_auth", "touches_migration", "touches_ci", "touches_dependencies", "test_deletion_flag"]
+    joined = cohort[["id"] + gates].merge(cumulative[["pr_id"] + gates], left_on="id", right_on="pr_id", suffixes=("_checkpoint", "_cumulative"))
+    rows = []
+    for gate in gates:
+        at_checkpoint = joined[f"{gate}_checkpoint"].astype(bool)
+        cumulative_flag = joined[f"{gate}_cumulative"].astype(bool)
+        rows.append({
+            "gate": gate,
+            "gated_at_checkpoint": int(at_checkpoint.sum()),
+            "gated_cumulative": int(cumulative_flag.sum()),
+            "first_gate_after_opening": int((cumulative_flag & ~at_checkpoint).sum()),
+            "share_of_cumulative_emerging_later": float((cumulative_flag & ~at_checkpoint).sum() / cumulative_flag.sum()) if cumulative_flag.sum() else np.nan,
+        })
+    return pd.DataFrame(rows)
+
 def agent_descriptives(frame: pd.DataFrame) -> pd.DataFrame:
     return (
         frame.groupby("agent")
@@ -614,7 +714,7 @@ def run() -> None:
     if manifest is not None:
         manifest.to_csv(table_dir / "data_manifest.csv", index=False)
 
-    cohort, flow = load_cohort(args.data_dir)
+    cohort, flow = load_cohort(args.data_dir, args.output_dir / "tables" / "snapshot_ordering.csv")
 
     predictions: dict[str, np.ndarray] = {}
     metrics_rows = []
@@ -802,6 +902,8 @@ def run() -> None:
     gates.to_csv(table_dir / "gate_analysis.csv", index=False)
     overlap = gate_queue_overlap(cohort, predictions["Learned reviewability model"])
     overlap.to_csv(table_dir / "gate_queue_overlap.csv", index=False)
+    emergence = gate_emergence(cohort, args.data_dir)
+    emergence.to_csv(table_dir / "gate_emergence.csv", index=False)
     descriptives = agent_descriptives(cohort)
     descriptives.to_csv(table_dir / "agent_descriptives.csv", index=False)
     make_figures(policy_table, gradient, within_repo, figure_dir)

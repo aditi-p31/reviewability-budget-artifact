@@ -4,7 +4,7 @@ All outputs land in results_v2/tables/. Sections map to the meta-review fix list
 - fix 5: agent-stratified gate contrasts with cluster-bootstrap CIs (gate_stratified.csv)
 - fix 6: dual-control simulation, capacity vs gates vs union (dual_control_sim.csv)
 - fix 7: per-repository local refits + 208-repo subset selection stats
-  (local_refit.csv, subset208.csv)
+  (local_refit.csv, within_repo_subset_summary.csv)
 - fix 9: paired within-repo inference + Holm-corrected pooled increments +
   coverage CIs (within_repo_paired.csv, pooled_increment_pvalues.csv, coverage_ci.csv)
 - fix 10: per-repo coverage decomposition, macro average, at-least-one variant
@@ -433,7 +433,7 @@ def main() -> None:
 
     # subset-208 selection stats
     elig_mask = m["repo_id"].isin(eligible)
-    sub208 = {
+    subset_summary = {
         "n_repos": len(eligible),
         "pr_share": float(elig_mask.mean()),
         "event_share": float(m.loc[elig_mask, "feedback_events"].sum() / m["feedback_events"].sum()),
@@ -441,7 +441,7 @@ def main() -> None:
         "top_agent": m.loc[elig_mask, "agent"].mode().iat[0],
         "top_agent_share": float((m.loc[elig_mask, "agent"] == m.loc[elig_mask, "agent"].mode().iat[0]).mean()),
     }
-    pd.DataFrame([sub208]).to_csv(tdir / "subset208.csv", index=False)
+    pd.DataFrame([subset_summary]).to_csv(tdir / "within_repo_subset_summary.csv", index=False)
     print("local refits done", flush=True)
 
     # ---------- fixes 11 and 12: need feature recompute over all PRs ----------
@@ -478,6 +478,75 @@ def main() -> None:
         "high_effort_recall": np.nan,
     }]
     pd.DataFrame(minh_rows).to_csv(tdir / "minh_baselines.csv", index=False)
+
+    # ---------- external review (2026-08-17): outcome thresholds, decompositions, equivalence, repo-adjusted gates ----------
+    from sklearn.model_selection import StratifiedGroupKFold
+    from sklearn.compose import ColumnTransformer
+    from sklearn.preprocessing import OneHotEncoder
+    from sklearn.impute import SimpleImputer
+    from run_analysis_v2 import out_of_fold_predictions, SIZE_FEATURES, SEED as _SEED
+    thr_rows = []
+    for k in (1, 2, 3, 5):
+        m[f"he{k}"] = (m["feedback_events"] >= k).astype(int)
+        for name, feats in (("Context-only model", []), ("Size-only model", SIZE_FEATURES),
+                            ("Learned reviewability model", REVIEWABILITY_FEATURES)):
+            p = out_of_fold_predictions(m, feats, f"he{k}")
+            thr_rows.append({"threshold": f">={k} events", "model": name,
+                             "positive_rate": float(m[f"he{k}"].mean()),
+                             "roc_auc": float(roc_auc_score(m[f"he{k}"], p))})
+    pd.DataFrame(thr_rows).to_csv(tdir / "outcome_thresholds.csv", index=False)
+
+    def oof_custom(frame, num, cats, target="high_effort"):
+        y = frame[target].to_numpy(); g = frame["repo_id"].to_numpy(); X = frame[num + cats]
+        pred = np.full(len(frame), np.nan)
+        for tr, te in StratifiedGroupKFold(5, shuffle=True, random_state=_SEED).split(X, y, g):
+            tf = []
+            if num: tf.append(("n", Pipeline([("i", SimpleImputer(strategy="median")), ("s", StandardScaler())]), num))
+            if cats: tf.append(("c", OneHotEncoder(handle_unknown="ignore"), cats))
+            pipe = Pipeline([("p", ColumnTransformer(tf)),
+                             ("m", LogisticRegression(max_iter=3000, solver="liblinear", random_state=_SEED))])
+            pipe.fit(X.iloc[tr], y[tr]); pred[te] = pipe.predict_proba(X.iloc[te])[:, 1]
+        return pred
+    dec_rows = []
+    for name, num, cats in (("Agent-only", [], ["agent"]), ("Language-only", [], ["language"]),
+                            ("Change features only", REVIEWABILITY_FEATURES, [])):
+        p = oof_custom(m, num, cats); mm = m.assign(_p=p)
+        wr = [roc_auc_score(s["high_effort"], s["_p"]) for _, s in mm.groupby("repo_id")
+              if len(s) >= 10 and s["high_effort"].nunique() == 2]
+        dec_rows.append({"model": name, "roc_auc": float(roc_auc_score(m["high_effort"], p)),
+                         "within_repo_mean": float(np.mean(wr)), "within_repo_median": float(np.median(wr)), "within_repo_n": len(wr)})
+    pd.DataFrame(dec_rows).to_csv(tdir / "decomposition_models.csv", index=False)
+
+    y = m["high_effort"].to_numpy(); a = m[OOF["Full model"]].to_numpy(); b = m[OOF["Context-only model"]].to_numpy()
+    groups = m["repo_id"].to_numpy(); uniq = np.unique(groups); index_of = {g: np.flatnonzero(groups == g) for g in uniq}
+    diffs = []
+    for _ in range(B):
+        s = np.concatenate([index_of[g] for g in RNG.choice(uniq, len(uniq), replace=True)])
+        if np.unique(y[s]).size == 2: diffs.append(roc_auc_score(y[s], a[s]) - roc_auc_score(y[s], b[s]))
+    lo, hi = np.percentile(diffs, [5, 95])
+    pd.DataFrame([{"comparison": "full minus context", "ci90_low": lo, "ci90_high": hi,
+                   "equivalent_within_0p01": bool(lo > -0.01 and hi < 0.01),
+                   "equivalent_within_0p02": bool(lo > -0.02 and hi < 0.02)}]).to_csv(tdir / "equivalence_tost.csv", index=False)
+
+    import statsmodels.formula.api as smf
+    gr = []
+    for rid, sub in m.groupby("repo_id"):
+        g_ = sub[sub["hard_gate"] == 1]; u_ = sub[sub["hard_gate"] == 0]
+        if len(g_) >= 3 and len(u_) >= 3: gr.append(g_["high_effort"].mean() - u_["high_effort"].mean())
+    gr = pd.Series(gr)
+    mm = m[["repo_id", "agent", "hard_gate", "high_effort"]].copy()
+    mm["he"] = mm["high_effort"].astype(float); mm["g"] = mm["hard_gate"].astype(float)
+    mm["he_dm"] = mm["he"] - mm.groupby("repo_id")["he"].transform("mean")
+    mm["g_dm"] = mm["g"] - mm.groupby("repo_id")["g"].transform("mean")
+    fe = smf.ols("he_dm ~ g_dm + C(agent)", data=mm).fit(cov_type="cluster", cov_kwds={"groups": mm["repo_id"]})
+    lo_fe, hi_fe = fe.conf_int().loc["g_dm"]
+    pd.DataFrame([{"estimator": "within-repository contrast (>=3 gated and >=3 ungated)", "n_repos": len(gr),
+                   "mean_diff": float(gr.mean()), "median_diff": float(gr.median()), "wilcoxon_p": float(wilcoxon(gr).pvalue)},
+                  {"estimator": "repository fixed effects + agent, cluster-robust", "n_repos": int(mm["repo_id"].nunique()),
+                   "mean_diff": float(fe.params["g_dm"]), "ci_low": float(lo_fe), "ci_high": float(hi_fe)}]
+                 ).to_csv(tdir / "gate_repo_adjusted.csv", index=False)
+    print("external-review robustness done", flush=True)
+
     print("all revision addenda done", flush=True)
 
 
