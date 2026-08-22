@@ -41,10 +41,11 @@ Anonymized replication package for the SANER 2027 submission
 
 ## Reproduce
 
-Python 3.12.
+Python 3.12 is required (the pinned wheels do not build on older interpreters; on macOS
+`python3` is often the system 3.9, so call the 3.12 interpreter explicitly).
 
 ```bash
-python3 -m venv venv
+python3.12 -m venv venv
 ./venv/bin/python -m pip install -r requirements.txt
 bash download_aidev.sh data/raw
 ./venv/bin/python -m pytest -q

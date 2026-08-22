@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 
-OUT = Path(__file__).parent / "results" / "figures" / "dual_control_architecture.png"
+OUT = Path(__file__).parent / "results_v2" / "figures" / "dual_control_architecture.png"
 
 
 def box(ax, x, y, width, height, title, body, color, title_color="white"):
@@ -49,9 +49,11 @@ def arrow(ax, start, end, color="#546E7A", text=None, text_offset=(0, 0)):
 
 
 def main():
-    fig, ax = plt.subplots(figsize=(13.5, 6.3))
+    # The axes cover exactly the drawn content (x 0-1, y 0.21-1.0) so the tight
+    # bounding box is the same under every matplotlib version.
+    fig, ax = plt.subplots(figsize=(13.5, 5.0))
     ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
+    ax.set_ylim(0.21, 1.0)
     ax.axis("off")
 
     ax.text(0.5, 0.96, "Dual-control reviewability budget", ha="center", va="center", fontsize=20, weight="bold", color="#17324D")
