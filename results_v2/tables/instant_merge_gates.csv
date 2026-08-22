@@ -1,0 +1,2 @@
+n_instant_with_features,gate_rate_instant,gate_rate_cohort,any_of_five_instant,touches_auth_instant,touches_migration_instant,touches_ci_instant,touches_dependencies_instant,test_deletion_flag_instant
+9540,0.1918238993710692,0.1771783062317887,0.1918238993710692,0.006289308176100629,0.0017819706498951782,0.04350104821802935,0.029769392033542976,0.11572327044025157

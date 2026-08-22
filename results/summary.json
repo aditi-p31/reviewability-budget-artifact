@@ -1,0 +1,56 @@
+{
+  "dataset": {
+    "name": "AIDev",
+    "revision": "4c65121fd48b495017d725014fe0e4cdb4b599e5",
+    "license": "CC BY 4.0"
+  },
+  "cohort_flow": {
+    "all_agent_prs": 33596,
+    "closed_prs": 31284,
+    "instant_merges": 9546,
+    "with_first_commit_features": 33580,
+    "analysis_cohort_closed_noninstant": 21722,
+    "single_commit_sensitivity_cohort": 11400,
+    "high_effort_prs": 4239,
+    "prs_with_any_feedback": 6967
+  },
+  "primary_outcome": {
+    "definition": "at least two observed human feedback events",
+    "positive_rate": 0.1951477764478409
+  },
+  "models": {
+    "Size-only model": {
+      "roc_auc": 0.805253050929925,
+      "average_precision": 0.47416667618586644,
+      "brier_score": 0.12199318505346245
+    },
+    "Size + topology model": {
+      "roc_auc": 0.8097867038619675,
+      "average_precision": 0.4799730004535517,
+      "brier_score": 0.12168006312798098
+    },
+    "Learned reviewability model": {
+      "roc_auc": 0.8129208575574854,
+      "average_precision": 0.4854542152984035,
+      "brier_score": 0.12139646954536203
+    }
+  },
+  "auc_increment_reviewability_over_size": {
+    "difference": 0.007667806627560392,
+    "ci_low": 0.0006011232825130361,
+    "ci_high": 0.013042125168830273,
+    "bootstrap_replicates": 500
+  },
+  "hard_gate": {
+    "flagged_prs": 3344,
+    "flag_rate": 0.1539453089034159,
+    "high_effort_rate_flagged": 0.11124401913875598,
+    "high_effort_rate_not_flagged": 0.21041462618348025
+  },
+  "limitations": [
+    "AIDev does not provide commit timestamps, so the first listed commit is an opening-snapshot proxy rather than a reconstructed PR-opening diff.",
+    "User-type metadata can misclassify service accounts; outcomes exclude Bot accounts and the PR author but may retain automation labeled as User.",
+    "The retrospective policy simulation estimates triage utility, not the causal effect of enforcing a budget.",
+    "Repository-grouped cross-validation tests transfer to held-out repositories but does not establish production impact."
+  ]
+}

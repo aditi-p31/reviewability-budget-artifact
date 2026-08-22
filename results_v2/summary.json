@@ -1,0 +1,108 @@
+{
+  "dataset": {
+    "name": "AIDev",
+    "revision": "4c65121fd48b495017d725014fe0e4cdb4b599e5",
+    "license": "CC BY 4.0"
+  },
+  "snapshot_definition": "first non-empty listed commit (v2); v1 first-listed-commit results in robustness_checks.csv cohorts",
+  "cohort_flow": {
+    "all_agent_prs": 33596,
+    "closed_prs": 31284,
+    "instant_merges": 9546,
+    "closed_noninstant": 21738,
+    "with_nonempty_commit_features": 33078,
+    "analysis_cohort_closed_noninstant": 21278,
+    "excluded_no_nonempty_commit": 460,
+    "opened_by_later_commit": 3351,
+    "single_commit_sensitivity_cohort": 10959,
+    "high_effort_prs": 4218,
+    "prs_with_any_feedback": 6876,
+    "cohort_repositories": 2262
+  },
+  "primary_outcome": {
+    "definition": "at least two observed human feedback events",
+    "positive_rate": 0.1982329166275026
+  },
+  "models": {
+    "Context-only model": {
+      "roc_auc": 0.8153125984934773,
+      "average_precision": 0.5192744426535826,
+      "brier_score": 0.11698951730438788
+    },
+    "Size-only model": {
+      "roc_auc": 0.814082135291335,
+      "average_precision": 0.5189826607399505,
+      "brier_score": 0.11711975598851422
+    },
+    "Size + topology model": {
+      "roc_auc": 0.8184212332898086,
+      "average_precision": 0.5338723688629223,
+      "brier_score": 0.11692906355979688
+    },
+    "Learned reviewability model": {
+      "roc_auc": 0.8199185009035691,
+      "average_precision": 0.5336654780516903,
+      "brier_score": 0.11739601655151176
+    }
+  },
+  "within_repo_auc_summary": {
+    "Context-only model": {
+      "count": 208,
+      "mean": 0.5292197961686408,
+      "median": 0.5
+    },
+    "Learned reviewability model": {
+      "count": 208,
+      "mean": 0.5781698895743653,
+      "median": 0.5560169804355851
+    },
+    "Size + topology model": {
+      "count": 208,
+      "mean": 0.5647158973241712,
+      "median": 0.5488095238095239
+    },
+    "Size-only model": {
+      "count": 208,
+      "mean": 0.4944175191662523,
+      "median": 0.477960102960103
+    }
+  },
+  "auc_increments": {
+    "full_minus_size": {
+      "difference": 0.005836365612234107,
+      "ci_low": 0.0001797661450882088,
+      "ci_high": 0.01315782357276594,
+      "bootstrap_replicates": 2000
+    },
+    "full_minus_context": {
+      "difference": 0.004605902410091844,
+      "ci_low": -0.0012325602217626464,
+      "ci_high": 0.012053178369469578,
+      "bootstrap_replicates": 2000
+    },
+    "size_minus_context": {
+      "difference": -0.0012304632021422623,
+      "ci_low": -0.0030374721468341,
+      "ci_high": 4.662011223357757e-05,
+      "bootstrap_replicates": 2000
+    }
+  },
+  "static_points_tie_break_coverage_at_20pct": {
+    "size_desc": 0.22527916654192737,
+    "size_asc": 0.21989042900338293,
+    "random": 0.22677603808041194
+  },
+  "hard_gate_v2": {
+    "flag_rate": 0.1771783062317887,
+    "high_effort_rate_flagged": 0.24297082228116712,
+    "high_effort_rate_not_flagged": 0.18859949737262965
+  },
+  "limitations": [
+    "AIDev does not provide commit timestamps; the first non-empty listed commit is an opening-snapshot proxy and may postdate early human feedback for agents that open placeholder commits.",
+    "PRs whose commits are all empty are excluded from the cohort; exclusion counts are reported in cohort_flow.",
+    "User-type metadata can misclassify service accounts; outcomes exclude Bot accounts and the PR author but may retain automation labeled as User.",
+    "The retrospective policy simulation estimates triage utility, not the causal effect of enforcing a budget.",
+    "Repository-grouped cross-validation tests transfer to held-out repositories but does not establish production impact.",
+    "The single-commit sensitivity cohort conditions on final commit count, which can be affected by review feedback."
+  ]
+}

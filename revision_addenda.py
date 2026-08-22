@@ -1,0 +1,485 @@
+"""Revision analyses addressing the internal referee round (2026-08-11).
+
+All outputs land in results_v2/tables/. Sections map to the meta-review fix list:
+- fix 5: agent-stratified gate contrasts with cluster-bootstrap CIs (gate_stratified.csv)
+- fix 6: dual-control simulation, capacity vs gates vs union (dual_control_sim.csv)
+- fix 7: per-repository local refits + 208-repo subset selection stats
+  (local_refit.csv, subset208.csv)
+- fix 9: paired within-repo inference + Holm-corrected pooled increments +
+  coverage CIs (within_repo_paired.csv, pooled_increment_pvalues.csv, coverage_ci.csv)
+- fix 10: per-repo coverage decomposition, macro average, at-least-one variant
+  (per_repo_decomposition.csv)
+- fix 11: Minh-style >500-additions flag and raw-size queue (minh_baselines.csv)
+- fix 12: gate prevalence among instant merges (instant_merge_gates.csv)
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.stats import wilcoxon
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+
+from reviewability.features import aggregate_change_features
+from run_analysis_v2 import SEED, TOPOLOGY_FEATURES, REVIEWABILITY_FEATURES, select_opening_commits
+
+RNG = np.random.default_rng(SEED)
+B = 2000
+
+GATES = {
+    "any_of_five": "hard_gate",
+    "touches_auth": "touches_auth",
+    "touches_migration": "touches_migration",
+    "touches_ci": "touches_ci",
+    "touches_dependencies": "touches_dependencies",
+    "test_deletion_flag": "test_deletion_flag",
+}
+
+OOF = {
+    "Context-only model": "oof_context-only_model",
+    "Size-only model": "oof_size-only_model",
+    "Full model": "oof_learned_reviewability_model",
+}
+
+
+def cluster_bootstrap(frame: pd.DataFrame, statistic, replicates: int = B) -> np.ndarray:
+    groups = frame["repo_id"].to_numpy()
+    unique = np.unique(groups)
+    index_of = {g: np.flatnonzero(groups == g) for g in unique}
+    out = []
+    for _ in range(replicates):
+        sampled = RNG.choice(unique, size=len(unique), replace=True)
+        idx = np.concatenate([index_of[g] for g in sampled])
+        value = statistic(frame.iloc[idx])
+        if value is not None and np.isfinite(value):
+            out.append(value)
+    return np.asarray(out)
+
+
+def coverage_at(frame: pd.DataFrame, score_col: str, capacity: float, per_repo: bool = False,
+                at_least_one: bool = False) -> float:
+    total = frame["feedback_events"].sum()
+    if total == 0:
+        return np.nan
+    if not per_repo:
+        k = max(1, int(np.floor(len(frame) * capacity)))
+        ranked = frame.sort_values([score_col, "total_changes"], ascending=[False, False], kind="mergesort")
+        return float(ranked.head(k)["feedback_events"].sum() / total)
+    parts = []
+    for _, sub in frame.groupby("repo_id", sort=False):
+        take = int(np.floor(len(sub) * capacity))
+        if at_least_one:
+            take = max(1, take)
+        if take:
+            ranked = sub.sort_values([score_col, "total_changes"], ascending=[False, False], kind="mergesort")
+            parts.append(ranked.head(take))
+    flagged = pd.concat(parts) if parts else frame.iloc[0:0]
+    return float(flagged["feedback_events"].sum() / total)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data-dir", type=Path, default=Path("data/raw"))
+    parser.add_argument("--output-dir", type=Path, default=Path("results_v2"))
+    args = parser.parse_args()
+    tdir = args.output_dir / "tables"
+    tdir.mkdir(parents=True, exist_ok=True)
+
+    m = pd.read_parquet(args.output_dir / "analysis_matrix.parquet")
+    m["oracle"] = m["feedback_events"]
+
+    # ---------- fix 5: stratified gate contrasts ----------
+    rows = []
+    frame_full = m
+    for gate_name, col in GATES.items():
+        flags = m[col].astype(bool)
+        for agent, sub in m.groupby("agent"):
+            f = sub[sub[col].astype(bool)]
+            u = sub[~sub[col].astype(bool)]
+            rows.append({
+                "gate": gate_name, "scope": agent, "n_flagged": len(f),
+                "rate_flagged": f["high_effort"].mean() if len(f) else np.nan,
+                "rate_unflagged": u["high_effort"].mean() if len(u) else np.nan,
+            })
+
+        # Direct standardization: the stratum weights are fixed from the observed
+        # data and held constant across bootstrap replicates. Recomputing them
+        # inside each replicate makes the weights random, which for a gate whose
+        # strata disagree in sign (e.g. test deletion) produces a badly skewed
+        # interval that does not bracket the point estimate.
+        fixed_weights = {
+            agent: int(sub[sub[col].astype(bool)].shape[0])
+            for agent, sub in frame_full.groupby("agent")
+        }
+
+        def adjusted_diff(frame, col=col, fixed_weights=fixed_weights):
+            diffs, weights = [], []
+            for agent, sub in frame.groupby("agent"):
+                f = sub[sub[col].astype(bool)]
+                u = sub[~sub[col].astype(bool)]
+                if len(f) >= 5 and len(u) >= 5 and fixed_weights.get(agent, 0) > 0:
+                    diffs.append(f["high_effort"].mean() - u["high_effort"].mean())
+                    weights.append(fixed_weights[agent])
+            if not diffs:
+                return None
+            return float(np.average(diffs, weights=weights))
+
+        point = adjusted_diff(m)
+        boot = cluster_bootstrap(m, adjusted_diff)
+        pooled_diff = float(m.loc[flags, "high_effort"].mean() - m.loc[~flags, "high_effort"].mean())
+        rows.append({
+            "gate": gate_name, "scope": "agent_adjusted", "n_flagged": int(flags.sum()),
+            "rate_flagged": np.nan, "rate_unflagged": np.nan,
+            "pooled_diff": pooled_diff, "adjusted_diff": point,
+            "adjusted_ci_low": float(np.quantile(boot, 0.025)),
+            "adjusted_ci_high": float(np.quantile(boot, 0.975)),
+        })
+    pd.DataFrame(rows).to_csv(tdir / "gate_stratified.csv", index=False)
+    print("gate_stratified done", flush=True)
+
+    # ---------- fix 6: dual-control simulation ----------
+    sim = []
+    gated = m["hard_gate"].astype(bool)
+    total_events = m["feedback_events"].sum()
+    total_gated = int(gated.sum())
+    for capacity in (0.05, 0.10, 0.20, 0.30):
+        for queue in ("global", "per_repo"):
+            per_repo = queue == "per_repo"
+            # capacity only
+            cov = coverage_at(m, OOF["Full model"], capacity, per_repo=per_repo)
+            if per_repo:
+                take_n = sum(int(np.floor(len(s) * capacity)) for _, s in m.groupby("repo_id"))
+            else:
+                take_n = max(1, int(np.floor(len(m) * capacity)))
+            # gated coverage of the capacity-only queue
+            if per_repo:
+                parts = []
+                for _, sub in m.groupby("repo_id", sort=False):
+                    take = int(np.floor(len(sub) * capacity))
+                    if take:
+                        parts.append(sub.sort_values([OOF["Full model"], "total_changes"],
+                                                     ascending=[False, False], kind="mergesort").head(take))
+                cap_set = pd.concat(parts) if parts else m.iloc[0:0]
+            else:
+                cap_set = m.sort_values([OOF["Full model"], "total_changes"],
+                                        ascending=[False, False], kind="mergesort").head(take_n)
+            sim.append({
+                "policy": "capacity_only", "queue": queue, "capacity_pct": int(capacity * 100),
+                "load_share": len(cap_set) / len(m), "event_coverage": cov,
+                "gated_pr_coverage": float(cap_set["hard_gate"].astype(bool).sum() / total_gated),
+                "high_effort_recall": float(cap_set["high_effort"].sum() / m["high_effort"].sum()),
+                # Enrichment: gated share of the escalated set over the gated share
+                # of the cohort. 1.0 means the queue selects gated PRs exactly as
+                # often as chance; the capacity queue is mildly enriched, so the
+                # queue and the gates are correlated rather than independent.
+                "gated_enrichment": float(
+                    (cap_set["hard_gate"].astype(bool).mean() / m["hard_gate"].astype(bool).mean())
+                ) if len(cap_set) else np.nan,
+            })
+            # Union: every gated PR is escalated (the gates are mandatory), and the
+            # capacity queue fills whatever budget remains. Under repository-local
+            # queues each repository gets its own budget and spends it against its
+            # OWN gated count; deducting a global gate rate from every repository
+            # understates the fill in gate-light repositories and can even produce a
+            # union smaller than the capacity-only queue, which is impossible.
+            # Where a repository's gated count exceeds its budget the union exceeds
+            # the nominal capacity there: enforcing gates locally costs extra load,
+            # and that is a finding rather than something to normalize away.
+            remainder = m[~gated]
+            budget_n = int(np.floor(len(m) * capacity))
+            fill_n = max(0, budget_n - total_gated)
+            if per_repo:
+                parts = []
+                for _, sub_all in m.groupby("repo_id", sort=False):
+                    repo_budget = int(np.floor(len(sub_all) * capacity))
+                    repo_gated = int(sub_all["hard_gate"].astype(bool).sum())
+                    take = max(0, repo_budget - repo_gated)
+                    if take:
+                        sub_rem = sub_all[~sub_all["hard_gate"].astype(bool)]
+                        parts.append(sub_rem.sort_values([OOF["Full model"], "total_changes"],
+                                                         ascending=[False, False], kind="mergesort").head(take))
+                fill = pd.concat(parts) if parts else remainder.iloc[0:0]
+            else:
+                fill = remainder.sort_values([OOF["Full model"], "total_changes"],
+                                             ascending=[False, False], kind="mergesort").head(fill_n)
+            union = pd.concat([m[gated], fill])
+            sim.append({
+                "policy": "gates_plus_capacity", "queue": queue, "capacity_pct": int(capacity * 100),
+                "load_share": len(union) / len(m), "event_coverage": float(union["feedback_events"].sum() / total_events),
+                "gated_pr_coverage": 1.0,
+                "high_effort_recall": float(union["high_effort"].sum() / m["high_effort"].sum()),
+            })
+    sim.append({
+        "policy": "gates_only", "queue": "n/a", "capacity_pct": 0,
+        "load_share": total_gated / len(m),
+        "event_coverage": float(m.loc[gated, "feedback_events"].sum() / total_events),
+        "gated_pr_coverage": 1.0,
+        "high_effort_recall": float(m.loc[gated, "high_effort"].sum() / m["high_effort"].sum()),
+    })
+    pd.DataFrame(sim).to_csv(tdir / "dual_control_sim.csv", index=False)
+    print("dual_control_sim done", flush=True)
+
+    # ---------- fix 9: paired within-repo inference ----------
+    eligible = [rid for rid, sub in m.groupby("repo_id")
+                if len(sub) >= 10 and sub["high_effort"].nunique() == 2]
+    per_repo_auc = {}
+    for rid in eligible:
+        sub = m[m["repo_id"] == rid]
+        per_repo_auc[rid] = {name: roc_auc_score(sub["high_effort"], sub[col]) for name, col in OOF.items()}
+    pr = pd.DataFrame(per_repo_auc).T
+    paired_rows = []
+    for a, b_ in (("Full model", "Context-only model"), ("Full model", "Size-only model")):
+        d = pr[a] - pr[b_]
+        stat, p = wilcoxon(d)
+        boot = np.array([RNG.choice(d.values, size=len(d), replace=True).mean() for _ in range(B)])
+        paired_rows.append({
+            "comparison": f"{a} minus {b_}", "n_repos": len(d),
+            "mean_diff": float(d.mean()), "median_diff": float(d.median()),
+            "wilcoxon_p": float(p),
+            "ci_low": float(np.quantile(boot, 0.025)), "ci_high": float(np.quantile(boot, 0.975)),
+        })
+    pd.DataFrame(paired_rows).to_csv(tdir / "within_repo_paired.csv", index=False)
+
+    # pooled increments with bootstrap p-values and Holm correction
+    y = m["high_effort"].to_numpy()
+    comparisons = [
+        ("full_minus_size", OOF["Full model"], OOF["Size-only model"]),
+        ("full_minus_context", OOF["Full model"], OOF["Context-only model"]),
+        ("size_minus_context", OOF["Size-only model"], OOF["Context-only model"]),
+    ]
+    inc_rows = []
+    for name, ca, cb in comparisons:
+        def diff_stat(frame, ca=ca, cb=cb):
+            yy = frame["high_effort"].to_numpy()
+            if np.unique(yy).size < 2:
+                return None
+            return roc_auc_score(yy, frame[ca]) - roc_auc_score(yy, frame[cb])
+        boot = cluster_bootstrap(m, diff_stat)
+        point = roc_auc_score(y, m[ca]) - roc_auc_score(y, m[cb])
+        p = 2 * min((boot <= 0).mean(), (boot >= 0).mean())
+        p = max(p, 1.0 / (len(boot) + 1))
+        # CIs are published by run_analysis_v2.py (auc_increment_bootstrap.csv);
+        # this table carries only the p-values so the artifact has one
+        # authoritative interval per comparison.
+        inc_rows.append({"comparison": name, "difference": float(point),
+                         "bootstrap_p": float(p)})
+    order = np.argsort([r["bootstrap_p"] for r in inc_rows])
+    mtests = len(inc_rows)
+    running = 0.0
+    for rank, idx in enumerate(order):
+        adj = min(1.0, (mtests - rank) * inc_rows[idx]["bootstrap_p"])
+        running = max(running, adj)
+        inc_rows[idx]["holm_p"] = running
+    pd.DataFrame(inc_rows).to_csv(tdir / "pooled_increment_pvalues.csv", index=False)
+
+    # coverage CIs at 20% (global queue)
+    cov_rows = []
+    for name, col in list(OOF.items()) + [("Reviewability points", "reviewability_points")]:
+        def cov_stat(frame, col=col):
+            return coverage_at(frame, col, 0.20)
+        boot = cluster_bootstrap(m, cov_stat)
+        cov_rows.append({"policy": name, "coverage_20": coverage_at(m, col, 0.20),
+                         "ci_low": float(np.quantile(boot, 0.025)),
+                         "ci_high": float(np.quantile(boot, 0.975))})
+    pd.DataFrame(cov_rows).to_csv(tdir / "coverage_ci.csv", index=False)
+    print("inference done", flush=True)
+
+    # ---------- r2 audit: per-gate enrichment in the effort queue ----------
+    # A queue independent of the gates would select gated PRs at the cohort rate
+    # (enrichment 1.0) and therefore miss (1 - capacity) of them. Reporting
+    # enrichment per gate shows the selection is systematic and gate-specific.
+    enrich_rows = []
+    score = m[OOF["Full model"]]
+    for capacity, label in ((0.20, "global"), (None, "per_repo")):
+        if label == "global":
+            k = int(np.floor(len(m) * 0.20))
+            sel = m.assign(_s=score).sort_values(["_s", "total_changes"], ascending=[False, False],
+                                                 kind="mergesort").head(k)
+        else:
+            parts = []
+            for _, sub in m.assign(_s=score).groupby("repo_id", sort=False):
+                take = int(np.floor(len(sub) * 0.20))
+                if take:
+                    parts.append(sub.sort_values(["_s", "total_changes"], ascending=[False, False],
+                                                 kind="mergesort").head(take))
+            sel = pd.concat(parts) if parts else m.iloc[0:0]
+        realized = len(sel) / len(m)
+        for name, col in GATES.items():
+            base = m[col].astype(bool).mean()
+            got = sel[col].astype(bool).mean() if len(sel) else np.nan
+            enrich_rows.append({
+                "queue": label, "gate": name, "realized_capacity": realized,
+                "independence_null_miss": 1 - realized,
+                "observed_miss": 1 - float(sel[col].astype(bool).sum() / m[col].astype(bool).sum()),
+                "enrichment": float(got / base) if base else np.nan,
+            })
+    pd.DataFrame(enrich_rows).to_csv(tdir / "gate_enrichment.csv", index=False)
+
+    # ---------- r2 audit: within-repository results stratified by repository size ----------
+    wr = pd.read_csv(tdir / "within_repo_auc.csv")
+    piv = wr.pivot(index="repo_id", columns="model", values="roc_auc")
+    sizes = m.groupby("repo_id").size().rename("n_prs")
+    piv = piv.join(sizes, how="left")
+    bands = [(10, 19, "10-19"), (20, 49, "20-49"), (50, 10**9, "50+")]
+    strat_rows = []
+    from scipy.stats import wilcoxon as _w
+    for lo, hi, label in bands:
+        sub = piv[(piv["n_prs"] >= lo) & (piv["n_prs"] <= hi)]
+        if len(sub) < 5:
+            continue
+        for a, b_ in (("Learned reviewability model", "Context-only model"),
+                      ("Learned reviewability model", "Size-only model")):
+            if a in sub.columns and b_ in sub.columns:
+                d = (sub[a] - sub[b_]).dropna()
+                if len(d) >= 5:
+                    strat_rows.append({
+                        "band": label, "n_repos": len(d), "comparison": f"{a} minus {b_}",
+                        "mean_diff": float(d.mean()), "median_diff": float(d.median()),
+                        "wilcoxon_p": float(_w(d).pvalue),
+                    })
+    pd.DataFrame(strat_rows).to_csv(tdir / "within_repo_by_size.csv", index=False)
+
+    # ---------- fix 10: per-repo decomposition ----------
+    sizes = m.groupby("repo_id").size()
+    small = sizes[sizes < 5].index
+    small_mask = m["repo_id"].isin(small)
+    macro = []
+    for _, sub in m.groupby("repo_id"):
+        take = int(np.floor(len(sub) * 0.20))
+        if take == 0 or sub["feedback_events"].sum() == 0:
+            continue
+        ranked = sub.sort_values([OOF["Full model"], "total_changes"], ascending=[False, False], kind="mergesort")
+        macro.append(ranked.head(take)["feedback_events"].sum() / sub["feedback_events"].sum())
+    decomp = {
+        "repos_lt5": int(len(small)),
+        "pr_share_lt5": float(small_mask.mean()),
+        "event_share_lt5": float(m.loc[small_mask, "feedback_events"].sum() / m["feedback_events"].sum()),
+        "micro_coverage_full_20": coverage_at(m, OOF["Full model"], 0.20, per_repo=True),
+        "macro_coverage_full_20": float(np.mean(macro)),
+        "at_least_one_coverage_full_20": coverage_at(m, OOF["Full model"], 0.20, per_repo=True, at_least_one=True),
+        "at_least_one_load": float(sum(max(1, int(np.floor(len(s) * 0.2))) for _, s in m.groupby("repo_id")) / len(m)),
+        "per_repo_context_20": coverage_at(m, OOF["Context-only model"], 0.20, per_repo=True),
+        "per_repo_oracle_at_least_one_20": coverage_at(m, "oracle", 0.20, per_repo=True, at_least_one=True),
+    }
+    pd.DataFrame([decomp]).to_csv(tdir / "per_repo_decomposition.csv", index=False)
+    print("decomposition done", flush=True)
+
+    # ---------- fix 7: local refits on the eligible repos ----------
+    local_rows = []
+    for feat_name, feats in (("size_topology", TOPOLOGY_FEATURES), ("full", REVIEWABILITY_FEATURES)):
+        for rid in eligible:
+            sub = m[m["repo_id"] == rid]
+            yy = sub["high_effort"].to_numpy()
+            n_pos, n_neg = int(yy.sum()), int(len(yy) - yy.sum())
+            splits = min(5, n_pos, n_neg)
+            if splits < 2:
+                continue
+            X = sub[feats].to_numpy()
+            oof = np.full(len(sub), np.nan)
+            cv = StratifiedKFold(n_splits=splits, shuffle=True, random_state=SEED)
+            try:
+                for tr, te in cv.split(X, yy):
+                    pipe = Pipeline([("scale", StandardScaler()),
+                                     ("model", LogisticRegression(max_iter=2000, solver="liblinear",
+                                                                  random_state=SEED))])
+                    pipe.fit(X[tr], yy[tr])
+                    oof[te] = pipe.predict_proba(X[te])[:, 1]
+                auc = roc_auc_score(yy, oof)
+            except ValueError:
+                continue
+            local_rows.append({"feature_set": feat_name, "repo_id": rid, "n": len(sub),
+                               "positive_rate": float(yy.mean()), "local_auc": float(auc),
+                               "transferred_auc": float(roc_auc_score(yy, sub[OOF["Full model"]]))})
+    local = pd.DataFrame(local_rows)
+    local.to_csv(tdir / "local_refit.csv", index=False)
+    summary = local.groupby("feature_set").agg(
+        n_repos=("repo_id", "size"), mean_local=("local_auc", "mean"),
+        median_local=("local_auc", "median"), mean_transferred=("transferred_auc", "mean"),
+        median_transferred=("transferred_auc", "median")).reset_index()
+    summary.to_csv(tdir / "local_refit_summary.csv", index=False)
+
+    # Does the refit penalty shrink with repository size? A deploying team has a
+    # large repository, so a null driven by small repositories would not transfer.
+    ls_rows = []
+    for fs, d in local.groupby("feature_set"):
+        d = d.assign(gap=d["local_auc"] - d["transferred_auc"])
+        for lo, hi, label in [(10, 19, "10-19"), (20, 49, "20-49"), (50, 10**9, "50+")]:
+            sub = d[(d["n"] >= lo) & (d["n"] <= hi)]
+            if len(sub) >= 5:
+                ls_rows.append({
+                    "feature_set": fs, "band": label, "n_repos": len(sub),
+                    "mean_local": float(sub["local_auc"].mean()),
+                    "mean_transferred": float(sub["transferred_auc"].mean()),
+                    "mean_gap": float(sub["gap"].mean()),
+                    "wilcoxon_p": float(_w(sub["gap"]).pvalue) if len(sub) >= 6 else np.nan,
+                })
+        top = d.nlargest(min(40, len(d)), "n")
+        ls_rows.append({
+            "feature_set": fs, "band": f"top{len(top)}_by_size", "n_repos": len(top),
+            "mean_local": float(top["local_auc"].mean()),
+            "mean_transferred": float(top["transferred_auc"].mean()),
+            "mean_gap": float(top["gap"].mean()),
+            "wilcoxon_p": float(_w(top["gap"]).pvalue) if len(top) >= 6 else np.nan,
+        })
+    pd.DataFrame(ls_rows).to_csv(tdir / "local_refit_by_size.csv", index=False)
+    print(summary.to_string(), flush=True)
+
+    # subset-208 selection stats
+    elig_mask = m["repo_id"].isin(eligible)
+    sub208 = {
+        "n_repos": len(eligible),
+        "pr_share": float(elig_mask.mean()),
+        "event_share": float(m.loc[elig_mask, "feedback_events"].sum() / m["feedback_events"].sum()),
+        "positive_rate": float(m.loc[elig_mask, "high_effort"].mean()),
+        "top_agent": m.loc[elig_mask, "agent"].mode().iat[0],
+        "top_agent_share": float((m.loc[elig_mask, "agent"] == m.loc[elig_mask, "agent"].mode().iat[0]).mean()),
+    }
+    pd.DataFrame([sub208]).to_csv(tdir / "subset208.csv", index=False)
+    print("local refits done", flush=True)
+
+    # ---------- fixes 11 and 12: need feature recompute over all PRs ----------
+    prs = pd.read_parquet(args.data_dir / "pull_request.parquet")
+    prs["created_at"] = pd.to_datetime(prs["created_at"], utc=True, errors="coerce")
+    prs["merged_at"] = pd.to_datetime(prs["merged_at"], utc=True, errors="coerce")
+    prs["instant_merge"] = prs["merged_at"].notna() & (
+        (prs["merged_at"] - prs["created_at"]).dt.total_seconds() < 60
+    )
+    opening_details, _ = select_opening_commits(args.data_dir)
+    feats_all = aggregate_change_features(opening_details)
+    joined = prs[["id", "instant_merge", "state"]].merge(feats_all, left_on="id", right_on="pr_id", how="inner")
+
+    instant = joined[joined["instant_merge"]]
+    ir = {"n_instant_with_features": len(instant),
+          "gate_rate_instant": float(instant["hard_gate"].mean()),
+          "gate_rate_cohort": float(m["hard_gate"].mean())}
+    for g, col in GATES.items():
+        if col in instant.columns:
+            ir[f"{g}_instant"] = float(instant[col].astype(bool).mean())
+    pd.DataFrame([ir]).to_csv(tdir / "instant_merge_gates.csv", index=False)
+
+    cohort_adds = m[["id", "feedback_events", "high_effort", "total_changes"]].merge(
+        joined[["id", "additions"]], on="id", how="left")
+    flag = cohort_adds["additions"] > 500
+    minh_rows = [{
+        "policy": "additions_gt_500_flag", "flag_share": float(flag.mean()),
+        "event_coverage": float(cohort_adds.loc[flag, "feedback_events"].sum() / cohort_adds["feedback_events"].sum()),
+        "high_effort_recall": float(cohort_adds.loc[flag, "high_effort"].sum() / cohort_adds["high_effort"].sum()),
+    }, {
+        "policy": "raw_size_global_20",
+        "flag_share": 0.20,
+        "event_coverage": coverage_at(m.assign(_raw=m["total_changes"]), "_raw", 0.20),
+        "high_effort_recall": np.nan,
+    }]
+    pd.DataFrame(minh_rows).to_csv(tdir / "minh_baselines.csv", index=False)
+    print("all revision addenda done", flush=True)
+
+
+if __name__ == "__main__":
+    main()

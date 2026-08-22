@@ -1,0 +1,110 @@
+"""Layout gate: catch overfull boxes and colliding text in a compiled paper.
+
+Usage: python check_layout.py <paper.pdf> [<texlog>]
+
+Checks:
+1. If a TeX log is given, report Overfull \\hbox/\\vbox warnings above 2pt.
+2. Geometry scan of the PDF: flag pairs of words whose bounding boxes overlap
+   substantially (text printed on top of other text, as happens when a table
+   overflows its column into a neighbor), and words extending past the page's
+   right text edge.
+
+Exit code 0 = clean, 1 = findings.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+
+import pymupdf
+
+
+def overlap_area(a, b) -> float:
+    x0 = max(a.x0, b.x0)
+    y0 = max(a.y0, b.y0)
+    x1 = min(a.x1, b.x1)
+    y1 = min(a.y1, b.y1)
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    return (x1 - x0) * (y1 - y0)
+
+
+def check_pdf(path: str) -> list[str]:
+    findings: list[str] = []
+    doc = pymupdf.open(path)
+    # Pass 1: the document-level justified right margin. Per page, frequent
+    # 1pt bins of word right-edges mark justified line ends; the document
+    # margin is the rightmost frequent edge seen anywhere. Indented blocks
+    # (e.g., Springer abstracts) and short title pages then cannot drag the
+    # estimate inward.
+    doc_edges = []
+    for page in doc:
+        bins: dict[int, int] = {}
+        for w in page.get_text("words"):
+            bins[int(w[2])] = bins.get(int(w[2]), 0) + 1
+        doc_edges += [edge for edge, count in bins.items() if count >= 5]
+    if not doc_edges:
+        return findings
+    text_right = float(max(doc_edges))
+
+    for page_index, page in enumerate(doc, start=1):
+        words = page.get_text("words")  # x0, y0, x1, y1, text, block, line, word
+        if not words:
+            continue
+        for w in words:
+            if w[2] > text_right + 4.0:
+                findings.append(
+                    f"page {page_index}: word '{w[4][:30]}' extends {w[2]-text_right:.1f}pt past the text edge"
+                )
+
+        # collision scan between words of different blocks
+        by_row: dict[int, list] = {}
+        for w in words:
+            by_row.setdefault(int(w[1] // 8), []).append(w)
+        reported = 0
+        for row_words in by_row.values():
+            for i in range(len(row_words)):
+                for j in range(i + 1, len(row_words)):
+                    a, b = row_words[i], row_words[j]
+                    if a[5] == b[5]:  # same block: normal adjacency
+                        continue
+                    ra = pymupdf.Rect(a[:4])
+                    rb = pymupdf.Rect(b[:4])
+                    inter = overlap_area(ra, rb)
+                    smaller = min(ra.get_area(), rb.get_area())
+                    if smaller > 0 and inter / smaller > 0.35:
+                        findings.append(
+                            f"page {page_index}: text collision '{a[4][:20]}' overlaps '{b[4][:20]}'"
+                        )
+                        reported += 1
+                        if reported > 5:
+                            break
+                if reported > 5:
+                    break
+    return findings
+
+
+def check_log(path: str) -> list[str]:
+    findings = []
+    try:
+        log = open(path, errors="ignore").read()
+    except OSError:
+        return [f"could not read log {path}"]
+    for match in re.finditer(r"Overfull \\[hv]box \(([\d.]+)pt too wide.*", log):
+        if float(match.group(1)) > 2.0:
+            findings.append(match.group(0)[:120])
+    return findings
+
+
+if __name__ == "__main__":
+    pdf = sys.argv[1]
+    problems = check_pdf(pdf)
+    if len(sys.argv) > 2:
+        problems += [f"texlog: {p}" for p in check_log(sys.argv[2])]
+    if problems:
+        print(f"LAYOUT GATE: {len(problems)} finding(s)")
+        for p in problems[:40]:
+            print(" -", p)
+        sys.exit(1)
+    print("LAYOUT GATE: clean")
