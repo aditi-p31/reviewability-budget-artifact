@@ -22,8 +22,8 @@ them Copilot) excluded; **final cohort 20,819 PRs from 2,222 repositories**, 18.
 Additions decided before their results were seen (dated log in this file):
 single-source attribution models (agent-only, language-only, change-only) and outcome
 thresholds of 1/2/3/5 events (`decomposition_models.csv`, `outcome_thresholds.csv`);
-two-one-sided equivalence test of the full and context-only models at a 0.02 AUC margin
-(`equivalence_tost.csv`); gate emergence after the opening commit (`gate_emergence.csv`;
+a 90% cluster-bootstrap interval for the full-minus-context AUC difference
+(`equivalence_tost.csv`; the paper reports it descriptively, without an equivalence claim); gate emergence after the opening commit (`gate_emergence.csv`;
 only emergence counts are reported, gates are evaluated at the checkpoint by design);
 repository-adjusted gate contrast with repository fixed effects (`gate_repo_adjusted.csv`);
 dual-control escalation simulation under global and repository-local queues
@@ -114,3 +114,18 @@ AIDev has commit identifiers but no commit timestamps. Aggregating every commit 
 - Path-based hard gates showed lower observed review effort. They are therefore treated as policy controls, not effort predictors or validated security-risk labels.
 - The final architecture separates capacity estimation from risk authority rather than combining both into one score.
 
+## Deviation log addendum (2026-09-18)
+
+- Repository fixed-effects gate contrast: the earlier implementation demeaned the outcome
+  and the gate indicator within repository but entered the agent indicators raw, which is
+  not the within estimator the paper describes. Corrected to a full within transformation
+  (all regressors demeaned within repository, cluster-robust by repository; identical to
+  explicit repository dummies). Any-of-five contrast moves from +0.35 pp [-1.13, 1.82] to
+  +0.20 pp [-1.27, 1.67]; conclusion unchanged (`gate_repo_adjusted.csv`).
+- The paper no longer states a formal equivalence (TOST) claim for the full and context-only
+  models; the 90% interval in `equivalence_tost.csv` is reported descriptively, and the
+  Holm-adjusted bootstrap p-values in `pooled_increment_pvalues.csv` remain in the artifact
+  but are not cited in the paper.
+- `snapshot_ordering.csv` semantics restated: the ordering is row-order consistency within
+  AIDev's preserved timeline, not wall-clock verification; repository language is crawl-time
+  metadata used only as a context control.

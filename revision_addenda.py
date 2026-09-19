@@ -528,7 +528,7 @@ def main() -> None:
                    "equivalent_within_0p01": bool(lo > -0.01 and hi < 0.01),
                    "equivalent_within_0p02": bool(lo > -0.02 and hi < 0.02)}]).to_csv(tdir / "equivalence_tost.csv", index=False)
 
-    import statsmodels.formula.api as smf
+    import statsmodels.api as sm
     gr = []
     for rid, sub in m.groupby("repo_id"):
         g_ = sub[sub["hard_gate"] == 1]; u_ = sub[sub["hard_gate"] == 0]
@@ -536,14 +536,21 @@ def main() -> None:
     gr = pd.Series(gr)
     mm = m[["repo_id", "agent", "hard_gate", "high_effort"]].copy()
     mm["he"] = mm["high_effort"].astype(float); mm["g"] = mm["hard_gate"].astype(float)
-    mm["he_dm"] = mm["he"] - mm.groupby("repo_id")["he"].transform("mean")
-    mm["g_dm"] = mm["g"] - mm.groupby("repo_id")["g"].transform("mean")
-    fe = smf.ols("he_dm ~ g_dm + C(agent)", data=mm).fit(cov_type="cluster", cov_kwds={"groups": mm["repo_id"]})
-    lo_fe, hi_fe = fe.conf_int().loc["g_dm"]
+    # Repository fixed effects by the within transformation: every regressor,
+    # including the agent indicators, is demeaned within repository (equivalent
+    # to explicit repository dummies); cluster-robust by repository.
+    agent_dummies = pd.get_dummies(mm["agent"], drop_first=True).astype(float)
+    agent_dummies.columns = [f"agent_{c}" for c in agent_dummies.columns]
+    X = pd.concat([mm[["g"]], agent_dummies], axis=1)
+    X_within = X - X.groupby(mm["repo_id"]).transform("mean")
+    y_within = mm["he"] - mm.groupby("repo_id")["he"].transform("mean")
+    fe = sm.OLS(y_within.to_numpy(), X_within.to_numpy()).fit(
+        cov_type="cluster", cov_kwds={"groups": mm["repo_id"].to_numpy()})
+    fe_point = float(fe.params[0]); lo_fe, hi_fe = fe.conf_int()[0]
     pd.DataFrame([{"estimator": "within-repository contrast (>=3 gated and >=3 ungated)", "n_repos": len(gr),
                    "mean_diff": float(gr.mean()), "median_diff": float(gr.median()), "wilcoxon_p": float(wilcoxon(gr).pvalue)},
                   {"estimator": "repository fixed effects + agent, cluster-robust", "n_repos": int(mm["repo_id"].nunique()),
-                   "mean_diff": float(fe.params["g_dm"]), "ci_low": float(lo_fe), "ci_high": float(hi_fe)}]
+                   "mean_diff": fe_point, "ci_low": float(lo_fe), "ci_high": float(hi_fe)}]
                  ).to_csv(tdir / "gate_repo_adjusted.csv", index=False)
     print("external-review robustness done", flush=True)
 

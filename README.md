@@ -20,7 +20,7 @@ Anonymized replication package for the SANER 2027 submission
   CIs, per-repository coverage decomposition, per-repository local refits, the
   dual-control policy simulation (paper Table VI), size-threshold baselines, gate
   prevalence among instant merges, the single-source attribution models and
-  outcome-threshold robustness (paper Table III), the two-one-sided equivalence test,
+  outcome-threshold robustness (paper Table III), the 90% cluster-bootstrap interval for the full-minus-context AUC difference (`equivalence_tost.csv`, kept under its original name),
   and the repository-adjusted gate contrast.
 - `run_analysis.py` — the superseded v1 pipeline (first-listed-commit snapshot),
   retained because the paper's Section V-A quantifies the v1 hazard against it.
@@ -65,7 +65,7 @@ All pipelines are seeded (SEED=42); results reproduce exactly.
 | Table I (cohort by agent) | `agent_descriptives.csv` |
 | Table II (model performance, within-repo, GBM) | `model_performance.csv`, `within_repo_auc_summary.csv`, `learner_robustness.csv` |
 | Table III (attribution models; outcome thresholds) | `decomposition_models.csv`, `outcome_thresholds.csv` |
-| Sec. V-B inference (bootstrap, Holm, TOST, paired, by size, temporal split) | `auc_increment_bootstrap.csv`, `pooled_increment_pvalues.csv`, `equivalence_tost.csv`, `within_repo_paired.csv`, `within_repo_by_size.csv`, `within_agent_auc.csv`, `temporal_split.csv`, `robustness_checks.csv` |
+| Sec. V-B inference (cluster-bootstrap intervals, 90% interval, paired, by size, temporal split) | `auc_increment_bootstrap.csv`, `pooled_increment_pvalues.csv`, `equivalence_tost.csv`, `within_repo_paired.csv`, `within_repo_by_size.csv`, `within_agent_auc.csv`, `temporal_split.csv`, `robustness_checks.csv` |
 | Table IV (policy utility incl. oracle, size baselines) | `policy_simulation.csv`, `per_repo_policy_simulation.csv`, `minh_baselines.csv`, `matched_capacity_global.csv`, `coverage_ci.csv` |
 | Sec. V-C decomposition and local refits | `per_repo_decomposition.csv`, `local_refit.csv`, `local_refit_summary.csv`, `local_refit_by_size.csv`, `within_repo_subset_summary.csv` |
 | Table V (gates, adjusted diffs, repository-adjusted row, queue overlap) | `gate_analysis.csv`, `gate_stratified.csv`, `gate_repo_adjusted.csv`, `gate_queue_overlap.csv`, `gate_enrichment.csv` |
