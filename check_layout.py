@@ -38,15 +38,17 @@ def check_pdf(path: str) -> list[str]:
     # margin is the rightmost frequent edge seen anywhere. Indented blocks
     # (e.g., Springer abstracts) and short title pages then cannot drag the
     # estimate inward.
-    doc_edges = []
+    # The margin is the rightmost edge that is common across the document
+    # (at least a quarter as frequent as the single most common edge), so a
+    # handful of aligned rows in one overflowing table cannot redefine it.
+    edge_counts: dict[int, int] = {}
     for page in doc:
-        bins: dict[int, int] = {}
         for w in page.get_text("words"):
-            bins[int(w[2])] = bins.get(int(w[2]), 0) + 1
-        doc_edges += [edge for edge, count in bins.items() if count >= 5]
-    if not doc_edges:
+            edge_counts[int(w[2])] = edge_counts.get(int(w[2]), 0) + 1
+    if not edge_counts:
         return findings
-    text_right = float(max(doc_edges))
+    top = max(edge_counts.values())
+    text_right = float(max(edge for edge, count in edge_counts.items() if count >= max(5, top // 4)))
 
     for page_index, page in enumerate(doc, start=1):
         words = page.get_text("words")  # x0, y0, x1, y1, text, block, line, word
@@ -102,11 +104,16 @@ def check_pdf(path: str) -> list[str]:
         if len(cols) == 2:
             right_left = float(max(cols))
             blocks = {b[5]: (b[0], b[2]) for b in page.get_text("blocks")}
+            # Rows of the right column, so a crossing only counts where right
+            # column text actually sits beside it (single-column areas such
+            # as author blocks and wide captions are exempt).
+            right_rows = {int(w[1] // 6) for w in words if w[0] >= right_left - 1}
             reported_cross = 0
             for w in words:
                 bx0, bx1 = blocks.get(w[5], (w[0], w[2]))
                 spans_both = bx0 < right_left - 30 and bx1 > right_left + 20
-                if w[0] < right_left - 30 and w[2] > right_left - 0.5 and not spans_both:
+                beside = any((int(w[1] // 6) + k) in right_rows for k in (-1, 0, 1))
+                if w[0] < right_left - 30 and w[2] > right_left - 0.5 and beside and not spans_both:
                     findings.append(
                         f"page {page_index}: '{w[4][:30]}' crosses into the right column (x1={w[2]:.1f} >= {right_left:.1f})"
                     )
