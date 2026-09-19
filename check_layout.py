@@ -111,9 +111,15 @@ def check_pdf(path: str) -> list[str]:
             reported_cross = 0
             for w in words:
                 bx0, bx1 = blocks.get(w[5], (w[0], w[2]))
-                spans_both = bx0 < right_left - 30 and bx1 > right_left + 20
+                # a block spanning both columns (title, author line, wide caption)
+                # runs well into the right column; an overflowing table stops
+                # just past the gutter
+                spans_both = bx0 < right_left - 30 and bx1 > right_left + 0.5 * (text_right - right_left)
                 beside = any((int(w[1] // 6) + k) in right_rows for k in (-1, 0, 1))
-                if w[0] < right_left - 30 and w[2] > right_left - 0.5 and beside and not spans_both:
+                # the word's block starts in the left column (table cells near
+                # the gutter start close to the right column, so the word's own
+                # x0 is not a usable test) and the word reaches the right column
+                if bx0 < right_left - 30 and w[0] < right_left - 1 and w[2] > right_left - 0.5 and beside and not spans_both:
                     findings.append(
                         f"page {page_index}: '{w[4][:30]}' crosses into the right column (x1={w[2]:.1f} >= {right_left:.1f})"
                     )
