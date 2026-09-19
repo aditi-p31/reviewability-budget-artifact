@@ -102,12 +102,20 @@ def check_pdf(path: str) -> list[str]:
             if len(cols) == 2:
                 break
         if len(cols) == 2:
+            # Hanging indents (reference lists) make an indented x0 the most
+            # frequent one; the column starts at the leftmost frequent x0
+            # within 30pt of each dominant bin.
+            cols = [min(x for x, c in starts.items() if c >= 8 and col - 30 <= x <= col) for col in cols]
             right_left = float(max(cols))
             blocks = {b[5]: (b[0], b[2]) for b in page.get_text("blocks")}
-            # Rows of the right column, so a crossing only counts where right
-            # column text actually sits beside it (single-column areas such
-            # as author blocks and wide captions are exempt).
-            right_rows = {int(w[1] // 6) for w in words if w[0] >= right_left - 1}
+            # Rows of the right column by block, so a crossing only counts
+            # where text from ANOTHER block sits beside it in the right
+            # column; a centered or running-header line whose own tail
+            # passes the gutter is not beside itself.
+            right_rows: dict[int, set] = {}
+            for v in words:
+                if v[0] >= right_left - 1:
+                    right_rows.setdefault(int(v[1] // 6), set()).add(v[5])
             reported_cross = 0
             for w in words:
                 bx0, bx1 = blocks.get(w[5], (w[0], w[2]))
@@ -115,7 +123,7 @@ def check_pdf(path: str) -> list[str]:
                 # runs well into the right column; an overflowing table stops
                 # just past the gutter
                 spans_both = bx0 < right_left - 30 and bx1 > right_left + 0.5 * (text_right - right_left)
-                beside = any((int(w[1] // 6) + k) in right_rows for k in (-1, 0, 1))
+                beside = any(right_rows.get(int(w[1] // 6) + k, set()) - {w[5]} for k in (-1, 0, 1))
                 # the word's block starts in the left column (table cells near
                 # the gutter start close to the right column, so the word's own
                 # x0 is not a usable test) and the word reaches the right column
