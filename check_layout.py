@@ -105,7 +105,11 @@ def check_pdf(path: str) -> list[str]:
             # Hanging indents (reference lists) make an indented x0 the most
             # frequent one; the column starts at the leftmost frequent x0
             # within 30pt of each dominant bin.
-            cols = [min(x for x, c in starts.items() if c >= 8 and col - 30 <= x <= col) for col in cols]
+            # (a table column aligned a few points left of the gutter must not
+            # be mistaken for the column start, so the candidate needs at least
+            # half the dominant bin's count)
+            dom_count = {x: c for c, x in dominant}
+            cols = [min(x for x, c in starts.items() if c >= max(8, dom_count[col] // 2) and col - 30 <= x <= col) for col in cols]
             right_left = float(max(cols))
             blocks = {b[5]: (b[0], b[2]) for b in page.get_text("blocks")}
             # Rows of the right column by block, so a crossing only counts
