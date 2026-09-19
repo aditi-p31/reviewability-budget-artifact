@@ -83,25 +83,30 @@ def check_pdf(path: str) -> list[str]:
                 if reported > 5:
                     break
 
-        # Pass 3: two-column pages. A word that starts in the left column and
-        # reaches into the right column's text range is an overflow (typically
-        # a table wider than \columnwidth), unless its block spans both columns
-        # (title, full-width figure captions).
-        mid = page.rect.width / 2.0
-        right_starts: dict[int, int] = {}
+        # Pass 3: two-column pages. Column starts are the two dominant word
+        # x0 positions at least 120pt apart (templates differ in where the
+        # gutter sits, so the page midpoint is not used). A word that starts
+        # in the left column and reaches the right column's start is an
+        # overflow (typically a table wider than \columnwidth), unless its
+        # block spans both columns (titles, author blocks, wide figures).
+        starts: dict[int, int] = {}
         for w in words:
-            if w[0] > mid:
-                right_starts[int(w[0])] = right_starts.get(int(w[0]), 0) + 1
-        if right_starts and max(right_starts.values()) >= 5:
-            right_left = min(edge for edge, count in right_starts.items() if count >= 5)
-            blocks = {}
-            for b in page.get_text("blocks"):
-                blocks[b[5]] = (b[0], b[2])
+            starts[int(w[0])] = starts.get(int(w[0]), 0) + 1
+        dominant = sorted(((c, x) for x, c in starts.items() if c >= 8), reverse=True)
+        cols = []
+        for _, x in dominant:
+            if all(abs(x - c) >= 120 for c in cols):
+                cols.append(x)
+            if len(cols) == 2:
+                break
+        if len(cols) == 2:
+            right_left = float(max(cols))
+            blocks = {b[5]: (b[0], b[2]) for b in page.get_text("blocks")}
             reported_cross = 0
             for w in words:
                 bx0, bx1 = blocks.get(w[5], (w[0], w[2]))
-                spans_both = bx0 < mid - 40 and bx1 > mid + 40
-                if w[0] < mid and w[2] > right_left - 0.5 and not spans_both:
+                spans_both = bx0 < right_left - 30 and bx1 > right_left + 20
+                if w[0] < right_left - 30 and w[2] > right_left - 0.5 and not spans_both:
                     findings.append(
                         f"page {page_index}: '{w[4][:30]}' crosses into the right column (x1={w[2]:.1f} >= {right_left:.1f})"
                     )
