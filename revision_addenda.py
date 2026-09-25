@@ -382,6 +382,14 @@ def main() -> None:
             if splits < 2:
                 continue
             X = sub[feats].to_numpy()
+            # Feature-matched refit: the transferred models carry agent and language
+            # controls, so the local model receives the agent indicators as well.
+            # Language is constant within a repository; agent indicators that are
+            # constant within this repository are dropped.
+            agent_dummies = pd.get_dummies(sub["agent"]).astype(float)
+            agent_dummies = agent_dummies.loc[:, agent_dummies.std() > 0]
+            if agent_dummies.shape[1]:
+                X = np.hstack([X, agent_dummies.to_numpy()])
             oof = np.full(len(sub), np.nan)
             cv = StratifiedKFold(n_splits=splits, shuffle=True, random_state=SEED)
             try:

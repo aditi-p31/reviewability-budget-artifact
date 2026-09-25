@@ -129,3 +129,12 @@ AIDev has commit identifiers but no commit timestamps. Aggregating every commit 
 - `snapshot_ordering.csv` semantics restated: the ordering is row-order consistency within
   AIDev's preserved timeline, not wall-clock verification; repository language is crawl-time
   metadata used only as a context control.
+- Local refits (RQ3), 2026-09-24: the per-repository refit now includes the agent
+  indicators that vary within the repository, matching the controls carried by the
+  transferred model (repository language is constant within a repository). Under the
+  matched comparison, full-feature local refits average AUC 0.541 against 0.564 for
+  the transferred model (paired Wilcoxon p = 0.16); by history band, 10-19 PRs -0.064
+  (p = 0.023), 20-49 PRs -0.023 (p = 0.56), 50+ PRs +0.067 (p = 0.022). The earlier
+  change-feature-only refit gave 0.534 with the same band pattern. Direction and
+  conclusions unchanged; the paper's deployment advice is stated as a shadow-mode
+  comparison rather than a blanket transfer directive.
