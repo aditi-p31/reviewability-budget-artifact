@@ -67,7 +67,7 @@ All pipelines are seeded (SEED=42); results reproduce exactly.
 | Table III (attribution models; outcome thresholds) | `decomposition_models.csv`, `outcome_thresholds.csv` |
 | Sec. V-B inference (cluster-bootstrap intervals, 90% interval, paired, by size, temporal split) | `auc_increment_bootstrap.csv`, `pooled_increment_pvalues.csv`, `equivalence_tost.csv`, `within_repo_paired.csv`, `within_repo_by_size.csv`, `within_agent_auc.csv`, `within_agent_within_repo_auc.csv`, `temporal_split.csv`, `robustness_checks.csv` |
 | Table IV (policy utility incl. oracle, size baselines) | `policy_simulation.csv`, `per_repo_policy_simulation.csv`, `minh_baselines.csv`, `matched_capacity_global.csv`, `coverage_ci.csv` |
-| Sec. V-C decomposition and local refits | `per_repo_decomposition.csv`, `local_refit.csv`, `local_refit_summary.csv`, `local_refit_by_size.csv`, `within_repo_subset_summary.csv` |
+| Sec. V-C decomposition and local refits | `per_repo_decomposition.csv`, `local_refit.csv`, `local_refit_summary.csv`, `local_refit_by_size.csv`, `within_repo_subset_summary.csv`, `local_matched_random.csv`, `local_policy_sensitivity.csv`, `learner_oof_scores.csv`, `count_target_models.csv` |
 | Table V (gates, adjusted diffs, repository-adjusted row, queue overlap) | `gate_analysis.csv`, `gate_stratified.csv`, `gate_repo_adjusted.csv`, `gate_queue_overlap.csv`, `gate_enrichment.csv` |
 | Sec. V-D instant merges and gate emergence | `instant_merge_gates.csv`, `gate_emergence.csv` |
 | Table VI (dual-control simulation) | `dual_control_sim.csv` |

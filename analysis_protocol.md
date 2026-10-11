@@ -84,6 +84,65 @@ the coefficient qualifier reads "languages that occur in five or fewer repositor
 fitted change-feature model", since the context-only model's within-repository order is
 the descending-size tie-break.
 
+### Revision 5c (2026-10-11): local-policy sensitivity analysis and gate-lifecycle fix
+
+After a fourth external review of the revision-5 build. Two additions and one
+correction; `run_analysis_v2.py`, `robustness_addenda.py` and `revision_addenda.py`
+re-run end to end, `analysis_matrix.parquet` byte-identical, every previously
+reported number unchanged except the two gate_emergence cells named in item 3.
+
+1. Local-policy sensitivity analysis (revision-time, NOT prespecified;
+   `learner_oof_scores.csv`, `count_target_models.csv`, new rows in
+   `local_matched_random.csv`, `local_policy_sensitivity.csv`). The review showed
+   that the paper's own gradient-boosted learner (Table I) gains locally where the
+   logistic full model does not, so the universal statement "no fitted
+   change-feature model pulls clear of random selection locally" was wrong.
+   Out-of-fold scores on the primary folds (StratifiedGroupKFold on high_effort,
+   grouped by repository, seed 42) are now stored for the HGB classifier
+   (hgb_full) and for HistGradientBoostingRegressor(loss="poisson") fit to the
+   feedback-event count with the same preprocessing (poisson_full,
+   poisson_context). Repository-local coverage at the floor(0.2 n_r) quotas,
+   matched random 15.03%: logistic full 16.26% (+1.23 pp, CI -0.10 to 2.69);
+   GBM full 17.65% (+2.62, CI 1.06 to 4.28); Poisson full 17.81% (+2.79, CI
+   1.22 to 4.51); Poisson context 18.43%; raw size descending 18.47% (+3.44, CI
+   1.96 to 5.02). Paired differences from raw size: GBM -0.82 pp (CI -3.00 to
+   1.45), Poisson full -0.65 (CI -2.62 to 1.43), logistic full -2.21 (CI -4.30
+   to -0.04). Global coverage at the same load (k = 3,392): logistic 57.13%,
+   GBM 55.28%, Poisson full 55.91%, Poisson context 57.97%; the global/local gap
+   is 37.6 to 40.9 points for every learned model. Intervals reuse the
+   repository-cluster resamples of the matched-random block.
+2. `within_repo_auc.csv` and the "Context (=tie-break)" label: the context-only
+   score is constant within each of the 2,035 single-agent repositories, where
+   its local order is exactly raw size descending; in the 174 multi-agent
+   repositories the agent term ranks first. The paper's table row now reads
+   "Context + tie-break".
+3. Gate-emergence lifecycle (`gate_emergence.csv`, `tests/test_gate_emergence.py`).
+   A base file that was removed, re-added and removed again was dropped from the
+   final cumulative diff because "added at any point" was read as PR-created
+   (witness: PR 2776604195, Footer.test.js). The rule is now rename-aware first
+   status: a file is PR-created when its first in-range status is "added", or
+   "renamed" followed by a later "added" at the same path (the renamed-in
+   content left before the re-add); PR-created files that end removed are
+   dropped, all others kept. A plain first-status rule would wrongly flag PR
+   2831659682 (renamed-in test file re-added and removed while the original is
+   restored by a revert); the rename-aware rule changes exactly one PR. The
+   duplicate-row sort is now stable (mergesort; 19 tied CLAUDE.md groups, no
+   label change). Final-state counts: hard_gate 1,710 of 5,284 (32.36%, was
+   5,283), touches_auth 582 of 1,022 (56.95%), opening mismatches 0. New
+   ever-triggered columns (gate present after any commit from the opening one):
+   hard_gate ever 5,349, first after opening 1,728 (32.31%), gated at some
+   checkpoint but not in the final diff 65; touches_auth 1,041 / 588 (56.48%) /
+   19. Limitation: pr_commit_details has no previous_filename, so rename sources
+   are invisible; a renamed-in path that ends removed without a re-add counts as
+   a removed file. Eight unit tests cover the lifecycle cases and check the
+   commit-by-commit replay against a brute-force prefix evaluation.
+
+Paper wording in the same pass: the abstract and introduction name the full
+model's agent and language controls; the Holm sentence gives the upper
+confidence limits of the full-model increments (about 0.015 AUC) rather than a
+cap on "any" increment; RQ3 reports the logistic, gradient-boosted, count-objective
+and raw-size results separately.
+
 ## Revision 4 (2026-08-21) — current analysis
 
 The primary cohort now requires that the opening snapshot verifiably precedes any human

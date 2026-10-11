@@ -1,0 +1,3 @@
+model,pooled_roc_auc_vs_high_effort,spearman_vs_feedback_events,mean_predicted_events
+poisson_full,0.8256973707717238,0.4849451270103116,1.3946791471906737
+poisson_context,0.7946771151907356,0.4319933649740408,1.457299239998812

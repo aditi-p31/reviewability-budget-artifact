@@ -13,6 +13,11 @@ All outputs land in results_v2/tables/. Sections map to the meta-review fix list
 - fix 12: gate prevalence among instant merges (instant_merge_gates.csv)
 - r5: matched within-repository random baseline for the local queue
   (local_matched_random.csv; matched null in gate_enrichment.csv)
+- r5c, revision-time sensitivity analysis (not prespecified): the GBM classifier,
+  the Poisson count objective and raw size in the local-queue comparison (extra
+  rows in local_matched_random.csv; local_policy_sensitivity.csv with the paired
+  difference from raw-size ranking and the global queue at the same load). Needs
+  tables/learner_oof_scores.csv, written by robustness_addenda.py.
 """
 
 from __future__ import annotations
@@ -96,6 +101,18 @@ def main() -> None:
 
     m = pd.read_parquet(args.output_dir / "analysis_matrix.parquet")
     m["oracle"] = m["feedback_events"]
+    # GBM and Poisson-count out-of-fold scores for the r5c sensitivity rows. They
+    # come from robustness_addenda.py on the same folds as the logistic models.
+    # round_trip parsing keeps the scores bit-exact, so ranking ties are not
+    # created or broken by the CSV step.
+    learner_path = tdir / "learner_oof_scores.csv"
+    if not learner_path.exists():
+        raise FileNotFoundError(f"{learner_path} not found; run robustness_addenda.py first "
+                                "(it writes the GBM and Poisson out-of-fold scores)")
+    learner = pd.read_csv(learner_path, float_precision="round_trip")
+    learner_cols = ["hgb_full", "poisson_full", "poisson_context"]
+    m = m.merge(learner[["id"] + learner_cols], on="id", how="left", validate="one_to_one")
+    assert m[learner_cols].notna().all().all(), "learner_oof_scores.csv is missing cohort PRs"
 
     # ---------- fix 5: stratified gate contrasts ----------
     rows = []
@@ -376,7 +393,19 @@ def main() -> None:
     # interval on the difference (same resamples as the enrichment intervals).
     rl_events = m.groupby("repo_id")["feedback_events"].sum().reindex(rl_ids).to_numpy(float)
     rl_boot_events = rl_counts @ rl_events
+    # The last four policies are a revision-time sensitivity analysis (not
+    # prespecified): the nonlinear learner, the count objective, and raw size.
+    # They follow the original four so those rows keep their values and order.
+    lm_policies = (("Learned reviewability model", OOF["Full model"]),
+                   ("Context-only model", OOF["Context-only model"]),
+                   ("Reviewability points", "reviewability_points"),
+                   ("Size-only model", OOF["Size-only model"]),
+                   ("Full model (GBM)", "hgb_full"),
+                   ("Full model (Poisson count)", "poisson_full"),
+                   ("Context-only (Poisson count)", "poisson_context"),
+                   ("Raw size ranking", "total_changes"))
     lm_rows = []
+    floor_boot = {}
     for variant, at_least_one in (("floor_20pct", False), ("at_least_one_slot", True)):
         quota = np.floor(rl_n * 0.20).astype(int)
         if at_least_one:
@@ -384,17 +413,17 @@ def main() -> None:
         p_r = (quota / rl_n).to_numpy()
         matched = float((p_r * rl_events).sum() / rl_events.sum())
         boot_matched = (rl_counts @ (p_r * rl_events)) / rl_boot_events
-        for name, col in (("Learned reviewability model", OOF["Full model"]),
-                          ("Context-only model", OOF["Context-only model"]),
-                          ("Reviewability points", "reviewability_points"),
-                          ("Size-only model", OOF["Size-only model"])):
+        for name, col in lm_policies:
             parts = [sub.sort_values([col, "total_changes"], ascending=[False, False], kind="mergesort").head(quota[rid])
                      for rid, sub in m.groupby("repo_id", sort=False) if quota[rid]]
             flagged = pd.concat(parts)
             sel_r = flagged.groupby("repo_id")["feedback_events"].sum().reindex(rl_ids, fill_value=0).to_numpy(float)
             cov = float(sel_r.sum() / rl_events.sum())
             assert np.isclose(cov, coverage_at(m, col, 0.20, per_repo=True, at_least_one=at_least_one))
-            diff = (rl_counts @ sel_r) / rl_boot_events - boot_matched
+            boot_cov = (rl_counts @ sel_r) / rl_boot_events
+            if not at_least_one:
+                floor_boot[name] = boot_cov
+            diff = boot_cov - boot_matched
             diff = diff[np.isfinite(diff)]
             lm_rows.append({
                 "variant": variant, "policy": name, "load_share": float(quota.sum() / len(m)),
@@ -404,6 +433,38 @@ def main() -> None:
                 "diff_ci_high_pp": 100 * float(np.quantile(diff, 0.975)),
             })
     pd.DataFrame(lm_rows).to_csv(tdir / "local_matched_random.csv", index=False)
+
+    # ---------- r5c: local-policy sensitivity (revision-time, not prespecified) ----------
+    # floor_20pct only. The local gain is copied from the rows above. The
+    # difference from raw-size ranking is paired: both policies are evaluated on
+    # the same rl_counts resamples with their per-repository selections held
+    # fixed, so no new random numbers are drawn. The global columns rank the whole
+    # cohort with the same tie-break, at the local queue's total load (k = sum of
+    # the floor quotas) and at the nominal 20%; global_minus_local_pp uses the
+    # matched load, so the two queues spend the same number of escalations.
+    k_matched = int(np.floor(rl_n * 0.20).astype(int).sum())
+    total_events = m["feedback_events"].sum()
+    floor_rows = {r["policy"]: r for r in lm_rows if r["variant"] == "floor_20pct"}
+    raw_local = floor_rows["Raw size ranking"]["realized_coverage"]
+    sens_rows = []
+    for name, col in lm_policies:
+        row = floor_rows[name]
+        vs_raw = floor_boot[name] - floor_boot["Raw size ranking"]
+        vs_raw = vs_raw[np.isfinite(vs_raw)]
+        ranked = m.sort_values([col, "total_changes"], ascending=[False, False], kind="mergesort")
+        global_matched = float(ranked.head(k_matched)["feedback_events"].sum() / total_events)
+        sens_rows.append({
+            "policy": name, "local_coverage": row["realized_coverage"],
+            "local_gain_pp": row["diff_pp"],
+            "local_gain_ci_low_pp": row["diff_ci_low_pp"], "local_gain_ci_high_pp": row["diff_ci_high_pp"],
+            "diff_vs_raw_size_pp": 100 * (row["realized_coverage"] - raw_local),
+            "diff_vs_raw_size_ci_low_pp": 100 * float(np.quantile(vs_raw, 0.025)),
+            "diff_vs_raw_size_ci_high_pp": 100 * float(np.quantile(vs_raw, 0.975)),
+            "global_coverage_matched_load": global_matched,
+            "global_coverage_20pct": coverage_at(m, col, 0.20),
+            "global_minus_local_pp": 100 * (global_matched - row["realized_coverage"]),
+        })
+    pd.DataFrame(sens_rows).to_csv(tdir / "local_policy_sensitivity.csv", index=False)
 
     # ---------- r2 audit: within-repository results stratified by repository size ----------
     wr = pd.read_csv(tdir / "within_repo_auc.csv")

@@ -34,7 +34,7 @@ from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from reviewability.features import aggregate_change_features
+from reviewability.features import aggregate_change_features, path_attributes
 
 SEED = 42
 SNAPSHOT_REVISION = "4c65121fd48b495017d725014fe0e4cdb4b599e5"
@@ -695,55 +695,67 @@ def gate_queue_overlap(
 
 
 
-def gate_emergence(cohort: pd.DataFrame, data_dir: Path) -> pd.DataFrame:
-    """How many gated PRs acquire their first gate after the opening commit.
+def cumulative_diff(rows: pd.DataFrame) -> pd.DataFrame:
+    """Collapse per-commit file rows into each PR's cumulative diff against its base.
 
-    The five triggers are evaluated on the cumulative diff against the PR base,
-    keeping commit identity. Commits are ordered by pr_commits listing position
-    and considered from the opening (first non-empty) commit onward. At commit k
-    the cumulative diff is every file touched in those commits up to k, minus
-    files the PR added and later removed, with additions and deletions summed per
-    file, so a removed test file counts only if the PR did not add it. Path and
-    test taxonomies come from aggregate_change_features, so the opening checkpoint
-    reproduces the cohort's checkpoint flags (opening_checkpoint_mismatches counts
-    any disagreement). gated_cumulative is the gate in the final cumulative diff;
-    first_gate_after_opening is gated there but not at the opening checkpoint.
-    Only the emergence counts are reported: gates that appear in later commits are
-    partly responses to review, so they are not decision-time information and are
-    not used for the attention or policy analyses.
+    rows holds one row per commit and file (pr_id, filename, status, additions,
+    deletions), ordered by commit within each PR. Additions and deletions are
+    summed per file. Whether the PR created a file is read from the file's
+    statuses in the range (rename-aware first status): it did when the first
+    status is "added", or when the first status is "renamed" and a later status at
+    that path is "added", because the renamed-in content left the path before the
+    re-add and the final file is the PR's own. A PR-created file whose last status
+    is "removed" is dropped, since against the base it never existed. Any other
+    file gets status "added" when PR-created, "removed" when its last status is
+    removed, and its last status otherwise. So a base file that is removed,
+    re-added and removed again counts as removed, and a file the PR added and later
+    removed does not count at all. Limitation: pr_commit_details has no
+    previous_filename column, so rename sources are invisible. A rename shows only
+    as a "renamed" row at its destination; a renamed-in path is read as carrying
+    base content unless it is re-added later, and one that ends removed without a
+    re-add counts as a removed file. Missing statuses are skipped, as groupby
+    first and last skip them.
     """
-    commits = pd.read_parquet(data_dir / "pr_commits.parquet", columns=["pr_id", "sha"])
-    commits["commit_order"] = commits.groupby("pr_id", sort=False).cumcount()
-    commits = commits.groupby(["pr_id", "sha"], sort=False, as_index=False)["commit_order"].min()
-    details = pd.read_parquet(
-        data_dir / "pr_commit_details.parquet",
-        columns=["sha", "pr_id", "filename", "status", "additions", "deletions"],
+    per_file = rows.assign(added=rows["status"].eq("added")).groupby(["pr_id", "filename"], sort=False).agg(
+        first_status=("status", "first"),
+        last_status=("status", "last"),
+        added_in_pr=("added", "max"),
+        additions=("additions", "sum"),
+        deletions=("deletions", "sum"),
     )
+    # A first status of "renamed" cannot itself be an add, so any add on the path is a later re-add.
+    created = per_file["first_status"].eq("added") | (per_file["first_status"].eq("renamed") & per_file["added_in_pr"])
+    removed = per_file["last_status"].eq("removed")
+    status = per_file["last_status"].mask(removed, "removed").mask(created, "added")
+    per_file = per_file.assign(status=status)[~(created & removed)]
+    return per_file.reset_index()[["pr_id", "filename", "status", "additions", "deletions"]]
+
+
+def cumulative_gate_flags(details: pd.DataFrame, cohort: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Gate flags of each cohort PR's cumulative diff at the opening commit, at the end, and ever.
+
+    details holds per-commit file rows (pr_id, sha, commit_order, filename, status,
+    additions, deletions), commit_order being the commit's listed position in its
+    PR; cohort holds id and opening_commit_order. Rows before the opening commit
+    are ignored. Returns boolean frames indexed by cohort id with one column per
+    gate. "opening" and "final" apply aggregate_change_features to cumulative_diff
+    of the opening commit and of the whole range. "ever" is true when the gate
+    holds in the cumulative diff after any commit from the opening one onward; it
+    comes from replaying each PR commit by commit, and the replay must reproduce
+    the opening and final flags exactly or this raises.
+    """
+    gates = ["hard_gate", "touches_auth", "touches_migration", "touches_ci", "touches_dependencies", "test_deletion_flag"]
     details = details.merge(cohort[["id", "opening_commit_order"]], left_on="pr_id", right_on="id", how="inner")
-    details = details.merge(commits, on=["pr_id", "sha"], how="inner")
     details = details[details["commit_order"] >= details["opening_commit_order"]].copy()
     details["filename"] = details["filename"].fillna("(unknown)").astype(str)
     for column in ("additions", "deletions"):
         details[column] = pd.to_numeric(details[column], errors="coerce").fillna(0).clip(lower=0)
     # Same duplicate rule as aggregate_change_features: keep the largest row per commit and file.
+    # The stable sort makes tied duplicates resolve by input order rather than by sort internals.
     details["line_changes"] = details["additions"] + details["deletions"]
-    details = details.sort_values("line_changes", ascending=False).drop_duplicates(["pr_id", "sha", "filename"])
-    details = details.sort_values(["pr_id", "commit_order"], kind="mergesort")
-    details["added"] = details["status"].eq("added")
+    details = details.sort_values("line_changes", ascending=False, kind="mergesort").drop_duplicates(["pr_id", "sha", "filename"])
+    details = details.sort_values(["pr_id", "commit_order"], kind="mergesort").reset_index(drop=True)
 
-    def cumulative_diff(rows: pd.DataFrame) -> pd.DataFrame:
-        per_file = rows.groupby(["pr_id", "filename"], sort=False).agg(
-            last_status=("status", "last"),
-            added_in_pr=("added", "max"),
-            additions=("additions", "sum"),
-            deletions=("deletions", "sum"),
-        )
-        removed = per_file["last_status"].eq("removed")
-        status = per_file["last_status"].mask(per_file["added_in_pr"], "added").mask(removed, "removed")
-        per_file = per_file.assign(status=status)[~(per_file["added_in_pr"] & removed)]
-        return per_file.reset_index()[["pr_id", "filename", "status", "additions", "deletions"]]
-
-    gates = ["hard_gate", "touches_auth", "touches_migration", "touches_ci", "touches_dependencies", "test_deletion_flag"]
     checkpoints = {
         "opening": details[details["commit_order"] == details["opening_commit_order"]],
         "final": details,
@@ -752,11 +764,94 @@ def gate_emergence(cohort: pd.DataFrame, data_dir: Path) -> pd.DataFrame:
     for name, rows in checkpoints.items():
         features = aggregate_change_features(cumulative_diff(rows)).set_index("pr_id")[gates]
         flags[name] = features.reindex(cohort["id"], fill_value=0).astype(bool)
+
+    # Replay: after each row the file takes the state cumulative_diff would give it
+    # over the rows so far, and the PR's totals move by the file's new contribution
+    # minus its previous one, so running sums give the totals after every commit.
+    keys = [details["pr_id"], details["filename"]]
+    status = details["status"]
+    seen = status.notna().groupby(keys, sort=False).cummax()
+    first = status.groupby(keys, sort=False).transform("first").where(seen)
+    last = status.groupby(keys, sort=False).ffill()
+    readded = status.eq("added").groupby(keys, sort=False).cummax()
+    created = first.eq("added") | (first.eq("renamed") & readded)
+    present = ~(created & last.eq("removed"))
+    names = details["filename"].unique()
+    paths = pd.DataFrame([path_attributes(name) for name in names], index=names).loc[details["filename"]]
+    test_file = present & paths["is_test"].to_numpy()
+    contribution = pd.DataFrame({
+        "auth": present & paths["is_auth"].to_numpy(),
+        "migration": present & paths["is_migration"].to_numpy(),
+        "ci": present & paths["is_ci"].to_numpy(),
+        "dependencies": present & paths["is_dependency"].to_numpy(),
+        "removed_tests": test_file & last.eq("removed"),
+        "test_additions": details["additions"].groupby(keys, sort=False).cumsum().where(test_file, 0),
+        "test_deletions": details["deletions"].groupby(keys, sort=False).cumsum().where(test_file, 0),
+    }).astype(float)
+    delta = contribution - contribution.groupby(keys, sort=False).shift(1).fillna(0)
+    totals = delta.groupby([details["pr_id"], details["commit_order"]]).sum().groupby(level="pr_id").cumsum()
+    replay = pd.DataFrame({
+        "touches_auth": totals["auth"] > 0,
+        "touches_migration": totals["migration"] > 0,
+        "touches_ci": totals["ci"] > 0,
+        "touches_dependencies": totals["dependencies"] > 0,
+        "test_deletion_flag": (totals["removed_tests"] > 0) | (totals["test_deletions"] > totals["test_additions"]),
+    })
+    replay["hard_gate"] = replay.any(axis=1)
+    replay = replay[gates]
+    opening_key = pd.MultiIndex.from_arrays(
+        [cohort["id"].to_numpy(), cohort["opening_commit_order"].to_numpy()], names=["pr_id", "commit_order"]
+    )
+    replayed = {
+        "opening": replay.reindex(opening_key, fill_value=False),
+        "final": replay.groupby(level="pr_id").last().reindex(cohort["id"], fill_value=False),
+    }
+    for name, frame in replayed.items():
+        if not np.array_equal(frame.to_numpy(dtype=bool), flags[name].to_numpy(dtype=bool)):
+            raise RuntimeError(f"Commit replay disagrees with the {name} cumulative diff flags")
+    flags["ever"] = replay.groupby(level="pr_id").any().reindex(cohort["id"], fill_value=False)
+    return flags
+
+
+def gate_emergence(cohort: pd.DataFrame, data_dir: Path) -> pd.DataFrame:
+    """How many gated PRs acquire their first gate after the opening commit.
+
+    The five triggers are evaluated on the cumulative diff against the PR base,
+    keeping commit identity. Commits are ordered by pr_commits listing position
+    and considered from the opening (first non-empty) commit onward. At commit k
+    the cumulative diff is every file touched in those commits up to k, minus
+    files the PR created and later removed, with additions and deletions summed
+    per file, so a removed test file counts only if it existed at the PR base
+    (cumulative_diff states the base-existence rule and its rename limitation).
+    Path and test taxonomies come from aggregate_change_features, so the opening
+    checkpoint reproduces the cohort's checkpoint flags
+    (opening_checkpoint_mismatches counts any disagreement). gated_cumulative is
+    the gate in the final cumulative diff; first_gate_after_opening is gated there
+    but not at the opening checkpoint. ever_gated counts PRs gated after any
+    commit from the opening one onward; first_gate_after_opening_ever is ever
+    gated but not at the opening checkpoint, share_of_ever_emerging_later is its
+    share of ever_gated, and ever_gated_not_final is ever gated but not gated in
+    the final cumulative diff. Only the emergence counts are reported: gates that
+    appear in later commits are partly responses to review, so they are not
+    decision-time information and are not used for the attention or policy
+    analyses.
+    """
+    commits = pd.read_parquet(data_dir / "pr_commits.parquet", columns=["pr_id", "sha"])
+    commits["commit_order"] = commits.groupby("pr_id", sort=False).cumcount()
+    commits = commits.groupby(["pr_id", "sha"], sort=False, as_index=False)["commit_order"].min()
+    details = pd.read_parquet(
+        data_dir / "pr_commit_details.parquet",
+        columns=["sha", "pr_id", "filename", "status", "additions", "deletions"],
+    )
+    details = details.merge(commits, on=["pr_id", "sha"], how="inner")
+    flags = cumulative_gate_flags(details, cohort)
     rows = []
-    for gate in gates:
+    for gate in flags["final"].columns:
         at_checkpoint = flags["opening"][gate].to_numpy()
         cumulative_flag = flags["final"][gate].to_numpy()
+        ever = flags["ever"][gate].to_numpy()
         emerging = int((cumulative_flag & ~at_checkpoint).sum())
+        emerging_ever = int((ever & ~at_checkpoint).sum())
         rows.append({
             "gate": gate,
             "gated_at_checkpoint": int(at_checkpoint.sum()),
@@ -765,6 +860,10 @@ def gate_emergence(cohort: pd.DataFrame, data_dir: Path) -> pd.DataFrame:
             "share_of_cumulative_emerging_later": float(emerging / cumulative_flag.sum()) if cumulative_flag.sum() else np.nan,
             "definition": "cumulative_diff_vs_base",
             "opening_checkpoint_mismatches": int((at_checkpoint != cohort[gate].astype(bool).to_numpy()).sum()),
+            "ever_gated": int(ever.sum()),
+            "first_gate_after_opening_ever": emerging_ever,
+            "share_of_ever_emerging_later": float(emerging_ever / ever.sum()) if ever.sum() else np.nan,
+            "ever_gated_not_final": int((ever & ~cumulative_flag).sum()),
         })
     return pd.DataFrame(rows)
 
