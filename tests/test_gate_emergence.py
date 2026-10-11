@@ -27,6 +27,25 @@ def diff_row(diff, filename):
     return match.iloc[0] if len(match) else None
 
 
+def write_raw(directory, details, messages=None):
+    """Write the two raw tables gate_emergence reads; messages maps sha to commit message."""
+    messages = messages or {}
+    commits = details[["pr_id", "sha"]].drop_duplicates()
+    commits = commits.assign(message=[messages.get(sha, "Update files") for sha in commits["sha"]])
+    commits.to_parquet(directory / "pr_commits.parquet", index=False)
+    details[["sha", "pr_id", "filename", "status", "additions", "deletions"]].to_parquet(
+        directory / "pr_commit_details.parquet", index=False
+    )
+
+
+def cohort_with_flags(details, opening=None):
+    """Cohort rows carrying the opening-commit gate flags, as load_cohort derives them."""
+    cohort = cohort_for(details, opening)
+    rows = details.merge(cohort, left_on=["pr_id", "commit_order"], right_on=["id", "opening_commit_order"])
+    flags = aggregate_change_features(rows[COLUMNS]).set_index("pr_id")[GATES]
+    return cohort.join(flags, on="id").assign(agent="Copilot", high_effort=0)
+
+
 def test_base_test_file_removed_readded_removed_counts_as_removed():
     # Base file removed, re-added, removed again: it existed at base and ends deleted.
     # Line counts are chosen with net additions so only the removed status can raise the flag.
@@ -180,38 +199,48 @@ def test_gate_present_only_mid_pr_counts_as_ever_gated_not_final(tmp_path):
         ],
         ignore_index=True,
     )
-    details[["pr_id", "sha"]].drop_duplicates().to_parquet(tmp_path / "pr_commits.parquet", index=False)
-    details[["sha", "pr_id", "filename", "status", "additions", "deletions"]].to_parquet(
-        tmp_path / "pr_commit_details.parquet", index=False
-    )
+    write_raw(tmp_path, details)
     cohort = cohort_for(details)
     opening = aggregate_change_features(details[details["commit_order"] == 0]).set_index("pr_id")[GATES]
     cohort = cohort.join(opening, on="id")
 
-    table = gate_emergence(cohort, tmp_path).set_index("gate")
+    table = gate_emergence(cohort, tmp_path)
     assert table.columns.tolist() == [
+        "gate",
+        "history_filter",
         "gated_at_checkpoint",
-        "gated_cumulative",
-        "first_gate_after_opening",
-        "share_of_cumulative_emerging_later",
-        "definition",
-        "opening_checkpoint_mismatches",
         "ever_gated",
-        "first_gate_after_opening_ever",
+        "first_gate_after_opening",
         "share_of_ever_emerging_later",
-        "ever_gated_not_final",
+        "final_gated_approx",
+        "first_gate_after_opening_final_approx",
+        "share_of_final_emerging_later_approx",
+        "ever_gated_not_final_approx",
+        "opening_checkpoint_mismatches",
+        "merge_commits_excluded",
+        "prs_with_merge_commits",
+        "definition",
     ]
+    assert table["history_filter"].tolist() == ["merge_excluded"] * 6 + ["all_commits"] * 6
+    # No merge-message commits here, so both history filters give the same rows.
+    excluded, kept = (
+        table[table["history_filter"] == name].drop(columns="history_filter").reset_index(drop=True)
+        for name in ("merge_excluded", "all_commits")
+    )
+    pd.testing.assert_frame_equal(excluded, kept)
+    table = kept.set_index("gate")
     for gate in ("touches_auth", "hard_gate"):
         row = table.loc[gate]
         assert row["gated_at_checkpoint"] == 1
-        assert row["gated_cumulative"] == 1
-        assert row["first_gate_after_opening"] == 0
+        assert row["final_gated_approx"] == 1
+        assert row["first_gate_after_opening_final_approx"] == 0
         assert row["ever_gated"] == 2
-        assert row["first_gate_after_opening_ever"] == 1
+        assert row["first_gate_after_opening"] == 1
         assert row["share_of_ever_emerging_later"] == 0.5
-        assert row["ever_gated_not_final"] == 1
+        assert row["ever_gated_not_final_approx"] == 1
         assert row["opening_checkpoint_mismatches"] == 0
     assert table.loc["touches_ci", "ever_gated"] == 0
+    assert (table["merge_commits_excluded"] == 0).all() and (table["prs_with_merge_commits"] == 0).all()
 
 
 def test_replay_matches_cumulative_diff_at_every_commit():
@@ -262,3 +291,145 @@ def test_replay_matches_cumulative_diff_at_every_commit():
     for name in ("opening", "final"):
         assert not (flags[name] & ~flags["ever"]).to_numpy().any()
     assert (flags["ever"] & ~flags["final"]).to_numpy().any()
+
+
+def test_merge_message_commits_leave_the_history_but_not_the_opening_commit(tmp_path):
+    details = pd.concat(
+        [
+            # Opens on a merge-message commit: its auth change is the checkpoint and stays;
+            # the later merge that brings a CI file in is dropped.
+            history(
+                21,
+                [
+                    (0, "src/auth/session.py", "modified", 5, 1),
+                    (1, ".github/workflows/ci.yml", "modified", 4, 0),
+                    (2, "src/main.py", "modified", 3, 1),
+                ],
+            ),
+            # A later merge brings a dependency change in; "Merged ..." is not a merge message and stays.
+            history(
+                22,
+                [
+                    (0, "src/parser.py", "modified", 8, 2),
+                    (1, "package.json", "modified", 2, 2),
+                    (2, "db/migrations/003.sql", "added", 12, 0),
+                ],
+            ),
+            # An empty merge-message commit before the opening commit is out of range and not counted.
+            history(23, [(0, "tests/test_old.py", "removed", 0, 0), (1, "README.md", "modified", 2, 1)]),
+            # Opens on a merge-message commit and has no non-merge commit at all.
+            history(24, [(0, "src/x.py", "modified", 1, 0)]),
+        ],
+        ignore_index=True,
+    )
+    messages = {
+        "21-0": "Merge branch 'main' into feature",
+        "21-1": "Merge pull request #7 from org/main",
+        "22-1": "Merge remote-tracking branch 'origin/main'",
+        "22-2": "Merged review suggestions",
+        "23-0": "Merge branch 'main'",
+        "24-0": "Merge branch 'dev'",
+    }
+    write_raw(tmp_path, details, messages)
+    cohort = cohort_with_flags(details, opening={23: 1})
+    out = tmp_path / "opening_on_merge.csv"
+    table = gate_emergence(cohort, tmp_path, out)
+
+    ever = table.pivot(index="gate", columns="history_filter", values="ever_gated")
+    assert ever.loc["touches_auth"].to_dict() == {"merge_excluded": 1, "all_commits": 1}
+    assert ever.loc["touches_ci"].to_dict() == {"merge_excluded": 0, "all_commits": 1}
+    assert ever.loc["touches_dependencies"].to_dict() == {"merge_excluded": 0, "all_commits": 1}
+    assert ever.loc["touches_migration"].to_dict() == {"merge_excluded": 1, "all_commits": 1}
+    assert (table["opening_checkpoint_mismatches"] == 0).all()
+    assert table.groupby("history_filter")["merge_commits_excluded"].first().to_dict() == {"merge_excluded": 2, "all_commits": 0}
+    assert (table["prs_with_merge_commits"] == 3).all()
+
+    details["merge_message"] = details["sha"].map(messages).fillna("").str.startswith("Merge ")
+    kept = cumulative_gate_flags(details, cohort, "merge_excluded")
+    assert kept["opening"].equals(cumulative_gate_flags(details, cohort)["opening"])
+    assert kept["opening"].loc[21, "touches_auth"]
+
+    opening_on_merge = pd.read_csv(out)
+    assert opening_on_merge["id"].tolist() == [21, 24]
+    assert opening_on_merge["opening_commit_order"].tolist() == [0, 0]
+    assert opening_on_merge.loc[0, "first_nonmerge_commit_order"] == 2
+    assert pd.isna(opening_on_merge.loc[1, "first_nonmerge_commit_order"])
+
+
+def test_exact_revert_keeps_ever_trigger_and_stays_in_approximate_final_state():
+    # The auth change is undone exactly, yet its summed lines keep the file in the final
+    # diff: reversals are not cancelled, which is why the final-state columns are labelled
+    # approximate. The net-deletion trigger is line based, so restored test lines do cancel.
+    details = history(
+        31,
+        [
+            (0, "src/main.py", "modified", 2, 1),
+            (1, "src/auth/session.py", "modified", 3, 1),
+            (1, "tests/test_session.py", "modified", 0, 6),
+            (2, "src/auth/session.py", "modified", 1, 3),
+            (2, "tests/test_session.py", "modified", 6, 0),
+        ],
+    )
+    row = diff_row(cumulative_diff(details), "src/auth/session.py")
+    assert row["status"] == "modified" and (row["additions"], row["deletions"]) == (4, 4)
+    flags = cumulative_gate_flags(details, cohort_for(details))
+    assert not flags["opening"].loc[31, "touches_auth"]
+    assert flags["ever"].loc[31, "touches_auth"] and flags["final"].loc[31, "touches_auth"]
+    assert flags["ever"].loc[31, "test_deletion_flag"] and not flags["final"].loc[31, "test_deletion_flag"]
+
+
+def test_all_commits_variant_reproduces_previous_counts(tmp_path):
+    # Random histories in which about 30% of commits carry a merge message, the opening
+    # commit included. The expected counts are what gate_emergence returned before the
+    # merge-aware change, per gate: (gated_at_checkpoint, ever_gated, first gate after the
+    # opening among ever gated, final gated, first gate after the opening among final
+    # gated, ever gated not final).
+    previous = {
+        "hard_gate": (47, 58, 11, 57, 11, 1),
+        "touches_auth": (14, 22, 8, 21, 8, 1),
+        "touches_migration": (6, 13, 7, 10, 5, 3),
+        "touches_ci": (12, 22, 10, 22, 10, 0),
+        "touches_dependencies": (12, 22, 10, 18, 8, 4),
+        "test_deletion_flag": (15, 33, 18, 27, 15, 6),
+    }
+    rng = np.random.default_rng(11)
+    paths = [
+        "tests/test_core.py",
+        "src/__tests__/view.test.js",
+        "src/auth/token.py",
+        "db/migrations/002.sql",
+        "package.json",
+        ".github/workflows/build.yml",
+        "src/main.py",
+    ]
+    statuses = ["added", "modified", "removed", "renamed"]
+    frames, opening, messages = [], {}, {}
+    for pr_id in range(200, 260):
+        opening[pr_id] = int(rng.integers(0, 2))
+        pool = rng.choice(len(paths), size=3, replace=False)
+        steps = []
+        for order in range(int(rng.integers(opening[pr_id] + 1, 7))):
+            if rng.random() < 0.3:
+                messages[f"{pr_id}-{order}"] = "Merge branch 'main' into feature"
+            for path in rng.choice(pool, size=int(rng.integers(1, 3)), replace=False):
+                steps.append((order, paths[path], statuses[rng.integers(0, 4)], int(rng.integers(0, 20)), int(rng.integers(0, 20))))
+        frames.append(history(pr_id, steps))
+    details = pd.concat(frames, ignore_index=True)
+    write_raw(tmp_path, details, messages)
+    table = gate_emergence(cohort_with_flags(details, opening), tmp_path)
+
+    columns = [
+        "gated_at_checkpoint",
+        "ever_gated",
+        "first_gate_after_opening",
+        "final_gated_approx",
+        "first_gate_after_opening_final_approx",
+        "ever_gated_not_final_approx",
+    ]
+    by_filter = {name: frame.set_index("gate") for name, frame in table.groupby("history_filter")}
+    for gate, counts in previous.items():
+        assert tuple(by_filter["all_commits"].loc[gate, columns]) == counts
+    assert (table["opening_checkpoint_mismatches"] == 0).all()
+    # The merge filter does change this history, so the comparison above is not vacuous.
+    assert by_filter["merge_excluded"].loc["hard_gate", "ever_gated"] < previous["hard_gate"][1]
+    assert (by_filter["merge_excluded"]["merge_commits_excluded"] > 0).all()

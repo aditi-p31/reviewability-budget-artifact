@@ -143,6 +143,63 @@ confidence limits of the full-model increments (about 0.015 AUC) rather than a
 cap on "any" increment; RQ3 reports the logistic, gradient-boosted, count-objective
 and raw-size results separately.
 
+### Revision 5d (2026-10-11): merge-aware gate history, fixed-cohort snapshot contrast, opening-on-merge sensitivity
+
+After a fifth external review of the 5c build and our own verification of it. One
+correction and two post hoc additions; the four scripts re-run end to end;
+`analysis_matrix.parquet`, `summary.json` and every model, policy and gate table are
+byte-identical. Only `gate_emergence.csv` changed (new layout), plus new tables.
+
+1. Gate history (`gate_emergence.csv`, `tests/test_gate_emergence.py`). Two problems
+   with the Revision 5 reconstruction. (a) The "final cumulative diff" summed line
+   counts per file, so a file modified and then exactly reverted stayed in the final
+   diff; a bounded diagnostic that cancels 223 complete inverse patch pairs (gate
+   paths, 128 PRs) moves the final-state any-gate count from 5,284 to 5,249 and the
+   emergence share from 32.36% to 32.31%, and patch composition cannot decide about
+   19% of gate paths, so the final state is not exactly recoverable from this data.
+   (b) Larger: merge commits inside PR histories (AIDev records no parents) carried
+   the base branch's changes into the PR's history, so gates "emerged" that the PR
+   never touched. The reported estimand is now the ever-triggered one: a gate counts
+   when it holds in the cumulative diff after some commit from the opening one
+   onward, which is exact for the recorded commit rows, with merge commits excluded
+   by message (a commit whose message begins with "Merge "; an attribution heuristic
+   that can miss merges and catch ordinary commits, and merge commits can carry
+   conflict-resolution edits). The opening commit is always kept so the opening
+   flags reproduce the cohort exactly (0 mismatches). 4,347 merge-message commits in
+   2,439 PRs are excluded; 44 cohort PRs open on a merge-message commit. Primary
+   (merge_excluded): hard_gate ever 4,556, first triggered after the opening commit
+   935 (20.5%); touches_auth 662 / 209 (31.6%). Unfiltered (all_commits) rows are
+   kept beside them: 5,349 / 1,728 (32.3%) and 1,041 / 588 (56.5%). The final-state
+   columns remain as `_approx` diagnostics (reversals not cancelled). The paper's
+   earlier "32.4%" and "56.9%" were the unfiltered final-state figures. Three tests
+   added (merge rows excluded but not the opening commit; exact reversal keeps the
+   ever trigger; the all_commits variant reproduces the previous counts).
+2. Fixed-cohort snapshot contrast (post hoc; `snapshot_contrast.csv`,
+   `snapshot_contrast_transitions.csv`). Holding the 20,624-PR cohort, the outcome
+   and the five-gate taxonomy fixed, the first-listed snapshot gives high-feedback
+   rates of 15.659% (gated, 2,976 PRs) vs 18.280% (ungated), the repaired snapshot
+   21.983% (3,621) vs 17.032%: the pooled contrast reverses because 644 Copilot PRs
+   and 1 Cursor PR with empty first commits move from ungated to gated (330 of them
+   high-effort); 3,000 empty first-listed snapshots hold 1,749 of 3,692 positives.
+   Per-agent contrasts are unchanged except Copilot. This replaces the historical
+   v1-vs-v2 comparison in the paper; the v1 record stays below.
+3. Opening-on-merge sensitivity (`merge_opening_sensitivity.py`,
+   `merge_opening_sensitivity.csv`). For the 44 PRs whose opening commit is a
+   merge-message commit (88 feedback events, 9 positives), the checkpoint was
+   re-selected as the first non-empty non-merge commit (32 PRs; 12 have none) with
+   cohort and folds fixed: pooled AUCs identical to four decimals (full 0.8125,
+   context 0.8061), full-minus-context +0.0064 [-0.0002, 0.0147] vs +0.0063
+   [-0.0003, 0.0146], within-repository full median 0.557 vs 0.556, matched global
+   coverage 56.91% vs 57.13%, local 16.27% vs 16.26%, agent-adjusted any-of-five
+   contrast -0.22 vs -0.23 pp. A drop-the-44 variant re-partitions the folds and is
+   reported as a cruder check. The declared cohort is retained; the paper discloses
+   the heuristic and the sensitivity in Threats.
+
+Paper wording in the same pass: contribution 2 names the coverage metric and the
+3.4-point raw-size gain; the "compensatory score" bridge gives way to the direct
+queue-overlap evidence; "mean within-repository AUC" labelled; RQ3 paragraph split;
+the 65-PR final-diff sentence removed.
+
 ## Revision 4 (2026-08-21) — current analysis
 
 The primary cohort now requires that the opening snapshot verifiably precedes any human

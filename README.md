@@ -62,6 +62,8 @@ All pipelines are seeded (SEED=42); results reproduce exactly.
 | Paper location | Source file(s) |
 |---|---|
 | Sec. IV-B cohort flow and Sec. IV-C ordering | `results_v2/summary.json` (`cohort_flow`), `snapshot_ordering.csv` |
+| Sec. V-A fixed-cohort snapshot contrast (post hoc) | `snapshot_contrast.csv`, `snapshot_contrast_transitions.csv` |
+| Sec. V-D gate emergence (ever-triggered, merge commits excluded by message) and Sec. VII opening-on-merge sensitivity | `gate_emergence.csv`, `gate_emergence_opening_on_merge.csv`, `merge_opening_sensitivity.csv` (from `merge_opening_sensitivity.py`) |
 | Table I (cohort by agent) | `agent_descriptives.csv` |
 | Table II (model performance, within-repo, GBM) | `model_performance.csv`, `within_repo_auc_summary.csv`, `learner_robustness.csv` |
 | Table III (attribution models; outcome thresholds) | `decomposition_models.csv`, `outcome_thresholds.csv` |

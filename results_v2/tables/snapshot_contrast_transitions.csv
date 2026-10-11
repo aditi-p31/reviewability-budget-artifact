@@ -1,0 +1,15 @@
+stratum,group,n_prs,n_high_effort
+pooled,ungated_to_gated,645,330
+pooled,gated_to_ungated,0,0
+Claude_Code,ungated_to_gated,0,0
+Claude_Code,gated_to_ungated,0,0
+Copilot,ungated_to_gated,644,330
+Copilot,gated_to_ungated,0,0
+Cursor,ungated_to_gated,1,0
+Cursor,gated_to_ungated,0,0
+Devin,ungated_to_gated,0,0
+Devin,gated_to_ungated,0,0
+OpenAI_Codex,ungated_to_gated,0,0
+OpenAI_Codex,gated_to_ungated,0,0
+pooled,empty_first_listed,3000,1749
+pooled,all_prs,20624,3692

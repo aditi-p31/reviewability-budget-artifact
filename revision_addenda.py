@@ -18,6 +18,10 @@ All outputs land in results_v2/tables/. Sections map to the meta-review fix list
   rows in local_matched_random.csv; local_policy_sensitivity.csv with the paired
   difference from raw-size ranking and the global queue at the same load). Needs
   tables/learner_oof_scores.csv, written by robustness_addenda.py.
+- r5d, post hoc (not prespecified): fixed-cohort snapshot contrast. Same cohort,
+  outcome and five-gate taxonomy; the gates are read from the first-listed commit
+  and from the repaired (first non-empty) opening commit (snapshot_contrast.csv,
+  snapshot_contrast_transitions.csv). Runs last and draws no random numbers.
 """
 
 from __future__ import annotations
@@ -740,6 +744,74 @@ def main() -> None:
                    "mean_diff": fe_point, "ci_low": float(lo_fe), "ci_high": float(hi_fe)}]
                  ).to_csv(tdir / "gate_repo_adjusted.csv", index=False)
     print("external-review robustness done", flush=True)
+
+    # ---------- r5d, post hoc (not prespecified): fixed-cohort snapshot contrast ----------
+    # The cohort, the high_effort outcome and the five-gate taxonomy stay fixed;
+    # only the commit the gates are read from changes. "first_listed" is listing
+    # position 0 in pr_commits, which a naive first-commit rule would take;
+    # "repaired" is the matrix's own checkpoint, the first non-empty listed commit
+    # (opening_commit_order). The repaired flags are recomputed from those rows and
+    # must match the matrix exactly, so both snapshots go through the same code.
+    # Rows keep their sha, so aggregate_change_features applies the pipeline's
+    # duplicate rule (largest row per commit and file). Runs last and draws no
+    # random numbers, so no earlier table can change.
+    snap_commits = pd.read_parquet(args.data_dir / "pr_commits.parquet", columns=["pr_id", "sha"])
+    snap_commits["commit_order"] = snap_commits.groupby("pr_id", sort=False).cumcount()
+    snap_details = pd.read_parquet(
+        args.data_dir / "pr_commit_details.parquet",
+        columns=["sha", "pr_id", "filename", "status", "additions", "deletions"],
+    )
+    snap_gates = list(GATES.values())
+
+    def snapshot_features(orders):
+        shas = snap_commits.merge(orders, on=["pr_id", "commit_order"], how="inner")[["pr_id", "sha"]]
+        rows = snap_details.merge(shas, on=["pr_id", "sha"], how="inner")
+        feats = aggregate_change_features(rows).set_index("pr_id")
+        # A PR whose chosen commit has no file rows is an empty, ungated snapshot.
+        return (feats[snap_gates].reindex(m["id"], fill_value=0).astype(bool),
+                feats["total_changes"].reindex(m["id"], fill_value=0))
+
+    first_flags, first_total = snapshot_features(pd.DataFrame({"pr_id": m["id"].to_numpy(), "commit_order": 0}))
+    repaired_flags, _ = snapshot_features(pd.DataFrame({"pr_id": m["id"].to_numpy(),
+                                                         "commit_order": m["opening_commit_order"].to_numpy()}))
+    snap_mismatches = (repaired_flags.to_numpy() != m[snap_gates].astype(bool).to_numpy()).sum(axis=0)
+    assert not snap_mismatches.any(), f"repaired snapshot flags disagree with the matrix: {dict(zip(snap_gates, snap_mismatches))}"
+
+    snap_he = m["high_effort"].to_numpy().astype(bool)
+    first_gate = first_flags["hard_gate"].to_numpy()
+    repaired_gate = repaired_flags["hard_gate"].to_numpy()
+    snap_strata = [("pooled", np.ones(len(m), dtype=bool))] + [
+        (agent_name, (m["agent"] == agent_name).to_numpy()) for agent_name in sorted(m["agent"].unique())]
+    contrast_rows = []
+    for snapshot, gate_vec in (("first_listed", first_gate), ("repaired", repaired_gate)):
+        for stratum, in_stratum in snap_strata:
+            g_he, u_he = snap_he[in_stratum & gate_vec], snap_he[in_stratum & ~gate_vec]
+            rate_g = float(g_he.mean()) if len(g_he) else np.nan
+            rate_u = float(u_he.mean()) if len(u_he) else np.nan
+            contrast_rows.append({
+                "snapshot": snapshot, "stratum": stratum, "n_gated": len(g_he), "n_ungated": len(u_he),
+                "high_effort_rate_gated": rate_g, "high_effort_rate_ungated": rate_u,
+                "difference_pp": 100 * (rate_g - rate_u),
+            })
+    pd.DataFrame(contrast_rows).to_csv(tdir / "snapshot_contrast.csv", index=False)
+
+    # Which PRs change gate status between the two snapshots, and how many
+    # high-effort PRs sit in empty first-listed snapshots (zero added plus
+    # deleted lines). An empty snapshot can still list files, so a path-based
+    # gate can still fire on it.
+    transition_rows = []
+    for stratum, in_stratum in snap_strata:
+        for group, moved in (("ungated_to_gated", ~first_gate & repaired_gate),
+                             ("gated_to_ungated", first_gate & ~repaired_gate)):
+            transition_rows.append({"stratum": stratum, "group": group, "n_prs": int((in_stratum & moved).sum()),
+                                    "n_high_effort": int(snap_he[in_stratum & moved].sum())})
+    empty_first = first_total.to_numpy() == 0
+    transition_rows.append({"stratum": "pooled", "group": "empty_first_listed", "n_prs": int(empty_first.sum()),
+                            "n_high_effort": int(snap_he[empty_first].sum())})
+    transition_rows.append({"stratum": "pooled", "group": "all_prs", "n_prs": len(m),
+                            "n_high_effort": int(snap_he.sum())})
+    pd.DataFrame(transition_rows).to_csv(tdir / "snapshot_contrast_transitions.csv", index=False)
+    print("post hoc snapshot contrast done", flush=True)
 
     print("all revision addenda done", flush=True)
 

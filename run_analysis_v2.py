@@ -714,7 +714,9 @@ def cumulative_diff(rows: pd.DataFrame) -> pd.DataFrame:
     as a "renamed" row at its destination; a renamed-in path is read as carrying
     base content unless it is re-added later, and one that ends removed without a
     re-add counts as a removed file. Missing statuses are skipped, as groupby
-    first and last skip them.
+    first and last skip them. Reversals are not cancelled: a file that is
+    modified and later restored to its base content keeps its summed lines and
+    still counts as touched, so later cumulative states are approximate.
     """
     per_file = rows.assign(added=rows["status"].eq("added")).groupby(["pr_id", "filename"], sort=False).agg(
         first_status=("status", "first"),
@@ -731,22 +733,35 @@ def cumulative_diff(rows: pd.DataFrame) -> pd.DataFrame:
     return per_file.reset_index()[["pr_id", "filename", "status", "additions", "deletions"]]
 
 
-def cumulative_gate_flags(details: pd.DataFrame, cohort: pd.DataFrame) -> dict[str, pd.DataFrame]:
+def cumulative_gate_flags(
+    details: pd.DataFrame, cohort: pd.DataFrame, history_filter: str = "all_commits"
+) -> dict[str, pd.DataFrame]:
     """Gate flags of each cohort PR's cumulative diff at the opening commit, at the end, and ever.
 
     details holds per-commit file rows (pr_id, sha, commit_order, filename, status,
     additions, deletions), commit_order being the commit's listed position in its
     PR; cohort holds id and opening_commit_order. Rows before the opening commit
-    are ignored. Returns boolean frames indexed by cohort id with one column per
-    gate. "opening" and "final" apply aggregate_change_features to cumulative_diff
-    of the opening commit and of the whole range. "ever" is true when the gate
-    holds in the cumulative diff after any commit from the opening one onward; it
-    comes from replaying each PR commit by commit, and the replay must reproduce
-    the opening and final flags exactly or this raises.
+    are ignored. history_filter "all_commits" keeps every in-range commit;
+    "merge_excluded" also drops the rows of merge-message commits (details then
+    needs a boolean merge_message column) except the PR's own opening commit,
+    whose rows are always kept so the opening flags stay the cohort's. Returns
+    boolean frames indexed by cohort id with one column per gate. "opening" and
+    "final" apply aggregate_change_features to cumulative_diff of the opening
+    commit and of the whole kept range. "ever" is true when the gate holds in the
+    cumulative diff after any kept commit from the opening one onward; it comes
+    from replaying each PR commit by commit, and the replay must reproduce the
+    opening and final flags exactly or this raises. "final" is approximate,
+    because cumulative_diff does not cancel exact reversals.
     """
     gates = ["hard_gate", "touches_auth", "touches_migration", "touches_ci", "touches_dependencies", "test_deletion_flag"]
     details = details.merge(cohort[["id", "opening_commit_order"]], left_on="pr_id", right_on="id", how="inner")
     details = details[details["commit_order"] >= details["opening_commit_order"]].copy()
+    if history_filter == "merge_excluded":
+        # The opening commit is the cohort's declared checkpoint, so it stays even when its message reads as a merge.
+        opening_commit = details["commit_order"] == details["opening_commit_order"]
+        details = details[~details["merge_message"].astype(bool) | opening_commit].copy()
+    elif history_filter != "all_commits":
+        raise ValueError(f"Unknown history_filter: {history_filter}")
     details["filename"] = details["filename"].fillna("(unknown)").astype(str)
     for column in ("additions", "deletions"):
         details[column] = pd.to_numeric(details[column], errors="coerce").fillna(0).clip(lower=0)
@@ -813,58 +828,115 @@ def cumulative_gate_flags(details: pd.DataFrame, cohort: pd.DataFrame) -> dict[s
     return flags
 
 
-def gate_emergence(cohort: pd.DataFrame, data_dir: Path) -> pd.DataFrame:
-    """How many gated PRs acquire their first gate after the opening commit.
+def gate_emergence(cohort: pd.DataFrame, data_dir: Path, opening_on_merge_out: Path | None = None) -> pd.DataFrame:
+    """How many ever-gated PRs acquire their first gate after the opening commit.
 
-    The five triggers are evaluated on the cumulative diff against the PR base,
-    keeping commit identity. Commits are ordered by pr_commits listing position
-    and considered from the opening (first non-empty) commit onward. At commit k
-    the cumulative diff is every file touched in those commits up to k, minus
+    Estimand (primary): a PR is ever gated when the gate holds in its cumulative
+    diff against the PR base after some commit from the opening (first non-empty)
+    one onward. first_gate_after_opening counts ever-gated PRs not gated at the
+    opening checkpoint and share_of_ever_emerging_later is its share of
+    ever_gated. Commits are ordered by pr_commits listing position. At commit k
+    the cumulative diff is every file touched in the kept commits up to k, minus
     files the PR created and later removed, with additions and deletions summed
     per file, so a removed test file counts only if it existed at the PR base
     (cumulative_diff states the base-existence rule and its rename limitation).
     Path and test taxonomies come from aggregate_change_features, so the opening
     checkpoint reproduces the cohort's checkpoint flags
-    (opening_checkpoint_mismatches counts any disagreement). gated_cumulative is
-    the gate in the final cumulative diff; first_gate_after_opening is gated there
-    but not at the opening checkpoint. ever_gated counts PRs gated after any
-    commit from the opening one onward; first_gate_after_opening_ever is ever
-    gated but not at the opening checkpoint, share_of_ever_emerging_later is its
-    share of ever_gated, and ever_gated_not_final is ever gated but not gated in
-    the final cumulative diff. Only the emergence counts are reported: gates that
+    (opening_checkpoint_mismatches counts any disagreement).
+
+    Merge commits: AIDev records no commit parents, so a commit counts as a merge
+    commit when its message begins with "Merge ". This is an attribution
+    heuristic. A merge that brings the base branch in carries changes the PR did
+    not author, but a merge commit can also carry conflict-resolution edits that
+    are the PR's own, and messages are editable, so a merge with a rewritten
+    message is missed and a non-merge commit worded like one is caught. Each gate
+    is reported under two history_filter values: "merge_excluded" (primary) drops
+    the file rows of merge-message commits after the opening commit, and
+    "all_commits" keeps every commit (the earlier measure). The opening commit is
+    the cohort's declared checkpoint and is always kept, even when its message
+    reads as a merge. merge_commits_excluded counts the commits the row's filter
+    drops; prs_with_merge_commits counts cohort PRs with any merge-message commit
+    from the opening one onward, opening commits included, and is the same under
+    both filters. When opening_on_merge_out is given, the PRs whose opening
+    commit is a merge-message commit are written there with the listed position
+    of their first non-empty non-merge commit from the opening one onward
+    (empty when there is none).
+
+    The final-state columns (suffix _approx) read the last cumulative state:
+    final_gated_approx, first_gate_after_opening_final_approx (gated there but not
+    at the opening checkpoint), share_of_final_emerging_later_approx, and
+    ever_gated_not_final_approx (ever gated but not in the last state). They are
+    approximate because exact reversals are not cancelled: a file restored to its
+    base content still counts as touched. A bounded diagnostic in the analysis
+    protocol quantifies this. Only the emergence counts are reported: gates that
     appear in later commits are partly responses to review, so they are not
     decision-time information and are not used for the attention or policy
     analyses.
     """
-    commits = pd.read_parquet(data_dir / "pr_commits.parquet", columns=["pr_id", "sha"])
+    definition = (
+        "ever: gate holds in the cumulative diff against the PR base after some commit from the opening one onward; "
+        "final: last cumulative state, approximate (exact reversals are not cancelled)"
+    )
+    commits = pd.read_parquet(data_dir / "pr_commits.parquet", columns=["pr_id", "sha", "message"])
     commits["commit_order"] = commits.groupby("pr_id", sort=False).cumcount()
-    commits = commits.groupby(["pr_id", "sha"], sort=False, as_index=False)["commit_order"].min()
+    # No parent records exist, so the message prefix is the only merge signal available.
+    commits["merge_message"] = commits["message"].fillna("").astype(str).str.startswith("Merge ").astype(bool)
+    commits = commits.groupby(["pr_id", "sha"], sort=False, as_index=False).agg(
+        commit_order=("commit_order", "min"), merge_message=("merge_message", "max")
+    )
     details = pd.read_parquet(
         data_dir / "pr_commit_details.parquet",
         columns=["sha", "pr_id", "filename", "status", "additions", "deletions"],
     )
     details = details.merge(commits, on=["pr_id", "sha"], how="inner")
-    flags = cumulative_gate_flags(details, cohort)
+
+    in_range = commits.merge(cohort[["id", "opening_commit_order"]], left_on="pr_id", right_on="id", how="inner")
+    in_range = in_range[in_range["commit_order"] >= in_range["opening_commit_order"]]
+    merges = in_range[in_range["merge_message"]]
+    opening_merge = merges["commit_order"] == merges["opening_commit_order"]
+    excluded = {"merge_excluded": int((~opening_merge).sum()), "all_commits": 0}
+
     rows = []
-    for gate in flags["final"].columns:
-        at_checkpoint = flags["opening"][gate].to_numpy()
-        cumulative_flag = flags["final"][gate].to_numpy()
-        ever = flags["ever"][gate].to_numpy()
-        emerging = int((cumulative_flag & ~at_checkpoint).sum())
-        emerging_ever = int((ever & ~at_checkpoint).sum())
-        rows.append({
-            "gate": gate,
-            "gated_at_checkpoint": int(at_checkpoint.sum()),
-            "gated_cumulative": int(cumulative_flag.sum()),
-            "first_gate_after_opening": emerging,
-            "share_of_cumulative_emerging_later": float(emerging / cumulative_flag.sum()) if cumulative_flag.sum() else np.nan,
-            "definition": "cumulative_diff_vs_base",
-            "opening_checkpoint_mismatches": int((at_checkpoint != cohort[gate].astype(bool).to_numpy()).sum()),
-            "ever_gated": int(ever.sum()),
-            "first_gate_after_opening_ever": emerging_ever,
-            "share_of_ever_emerging_later": float(emerging_ever / ever.sum()) if ever.sum() else np.nan,
-            "ever_gated_not_final": int((ever & ~cumulative_flag).sum()),
-        })
+    for history_filter in ("merge_excluded", "all_commits"):
+        flags = cumulative_gate_flags(details, cohort, history_filter)
+        for gate in flags["final"].columns:
+            at_checkpoint = flags["opening"][gate].to_numpy()
+            ever = flags["ever"][gate].to_numpy()
+            final = flags["final"][gate].to_numpy()
+            emerging = int((ever & ~at_checkpoint).sum())
+            emerging_final = int((final & ~at_checkpoint).sum())
+            rows.append({
+                "gate": gate,
+                "history_filter": history_filter,
+                "gated_at_checkpoint": int(at_checkpoint.sum()),
+                "ever_gated": int(ever.sum()),
+                "first_gate_after_opening": emerging,
+                "share_of_ever_emerging_later": float(emerging / ever.sum()) if ever.sum() else np.nan,
+                "final_gated_approx": int(final.sum()),
+                "first_gate_after_opening_final_approx": emerging_final,
+                "share_of_final_emerging_later_approx": float(emerging_final / final.sum()) if final.sum() else np.nan,
+                "ever_gated_not_final_approx": int((ever & ~final).sum()),
+                "opening_checkpoint_mismatches": int((at_checkpoint != cohort[gate].astype(bool).to_numpy()).sum()),
+                "merge_commits_excluded": excluded[history_filter],
+                "prs_with_merge_commits": int(merges["pr_id"].nunique()),
+                "definition": definition,
+            })
+
+    if opening_on_merge_out is not None:
+        # Non-empty is judged as select_opening_commits judges it: summed clipped lines over the commit's rows.
+        additions = pd.to_numeric(details["additions"], errors="coerce").fillna(0).clip(lower=0)
+        deletions = pd.to_numeric(details["deletions"], errors="coerce").fillna(0).clip(lower=0)
+        totals = details.assign(line_changes=additions + deletions).groupby(["pr_id", "sha"], sort=False, as_index=False)["line_changes"].sum()
+        listed = in_range.merge(totals, on=["pr_id", "sha"], how="inner")
+        later = listed[(listed["line_changes"] > 0) & ~listed["merge_message"]]
+        first_nonmerge = later.groupby("pr_id")["commit_order"].min().rename("first_nonmerge_commit_order")
+        opening_on_merge = cohort.loc[
+            cohort["id"].isin(merges.loc[opening_merge, "pr_id"]),
+            ["id", "agent", "high_effort", "hard_gate", "opening_commit_order"],
+        ].join(first_nonmerge, on="id")
+        opening_on_merge["first_nonmerge_commit_order"] = opening_on_merge["first_nonmerge_commit_order"].astype("Int64")
+        opening_on_merge_out.parent.mkdir(parents=True, exist_ok=True)
+        opening_on_merge.to_csv(opening_on_merge_out, index=False)
     return pd.DataFrame(rows)
 
 def agent_descriptives(frame: pd.DataFrame) -> pd.DataFrame:
@@ -1162,7 +1234,7 @@ def run() -> None:
     gates.to_csv(table_dir / "gate_analysis.csv", index=False)
     overlap = gate_queue_overlap(cohort, predictions["Learned reviewability model"])
     overlap.to_csv(table_dir / "gate_queue_overlap.csv", index=False)
-    emergence = gate_emergence(cohort, args.data_dir)
+    emergence = gate_emergence(cohort, args.data_dir, table_dir / "gate_emergence_opening_on_merge.csv")
     emergence.to_csv(table_dir / "gate_emergence.csv", index=False)
     descriptives = agent_descriptives(cohort)
     descriptives.to_csv(table_dir / "agent_descriptives.csv", index=False)
