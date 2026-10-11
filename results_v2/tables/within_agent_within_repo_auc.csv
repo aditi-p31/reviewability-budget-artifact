@@ -1,0 +1,16 @@
+agent,model,n,n_repos_with_both_classes,roc_auc_within_repo
+Claude_Code,Context-only model,344,15,0.5
+Claude_Code,Size-only model,344,15,0.42857142857142855
+Claude_Code,Full model,344,15,0.46938775510204084
+Copilot,Context-only model,3040,223,0.5
+Copilot,Size-only model,3040,223,0.4949740972705482
+Copilot,Full model,3040,223,0.5394340060310833
+Cursor,Context-only model,1166,38,0.5
+Cursor,Size-only model,1166,38,0.3948640483383686
+Cursor,Full model,1166,38,0.5577039274924471
+Devin,Context-only model,4533,127,0.5
+Devin,Size-only model,4533,127,0.5139190606885882
+Devin,Full model,4533,127,0.4768457193722382
+OpenAI_Codex,Context-only model,11541,109,0.5
+OpenAI_Codex,Size-only model,11541,109,0.4563720930232558
+OpenAI_Codex,Full model,11541,109,0.5046976744186047

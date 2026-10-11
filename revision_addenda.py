@@ -315,8 +315,14 @@ def main() -> None:
     for capacity, label in ((0.20, "global"), (None, "per_repo")):
         if label == "global":
             k = int(np.floor(len(m) * 0.20))
-            sel = m.assign(_s=score).sort_values(["_s", "total_changes"], ascending=[False, False],
-                                                 kind="mergesort").head(k)
+            ranked = m.assign(_s=score).sort_values(["_s", "total_changes"], ascending=[False, False],
+                                                    kind="mergesort")
+            sel = ranked.head(k)
+            # Interval: the global queue is re-ranked in each repository resample
+            # (whole repositories enter with their resample counts), the top 20%
+            # of the resampled cohort is taken, and enrichment is the selected
+            # share of the gate's PRs over the realized capacity.
+            rank_repo_idx = pd.Index(rl_ids).get_indexer(ranked["repo_id"])
         else:
             parts = []
             for _, sub in m.assign(_s=score).groupby("repo_id", sort=False):
@@ -331,6 +337,19 @@ def main() -> None:
             got = sel[col].astype(bool).mean() if len(sel) else np.nan
             selected_share = float(sel[col].astype(bool).sum() / m[col].astype(bool).sum())
             expected_share, enrichment, ci_low, ci_high = realized, (float(got / base) if base else np.nan), np.nan, np.nan
+            if label == "global":
+                g_ranked = ranked[col].astype(bool).to_numpy(float)
+                boot = []
+                for counts_r in rl_counts:
+                    w = counts_r[rank_repo_idx]
+                    n_boot = w.sum()
+                    cum = np.cumsum(w)
+                    cut = int(np.searchsorted(cum, np.floor(0.20 * n_boot), side="right"))
+                    g_total = float((w * g_ranked).sum())
+                    if cut and g_total:
+                        boot.append(((w[:cut] * g_ranked[:cut]).sum() / g_total) / (cum[cut - 1] / n_boot))
+                boot = np.asarray(boot)
+                ci_low, ci_high = float(np.quantile(boot, 0.025)), float(np.quantile(boot, 0.975))
             if label == "per_repo":
                 g_r = m[col].astype(bool).groupby(m["repo_id"]).sum().reindex(rl_ids).to_numpy(float)
                 s_r = sel[col].astype(bool).groupby(sel["repo_id"]).sum().reindex(rl_ids, fill_value=0).to_numpy(float)
@@ -455,6 +474,7 @@ def main() -> None:
             if agent_dummies.shape[1]:
                 X = np.hstack([X, agent_dummies.to_numpy()])
             oof = np.full(len(sub), np.nan)
+            pair_sum, pair_n = 0.0, 0
             cv = StratifiedKFold(n_splits=splits, shuffle=True, random_state=SEED)
             try:
                 for tr, te in cv.split(X, yy):
@@ -463,11 +483,23 @@ def main() -> None:
                                                                   random_state=SEED))])
                     pipe.fit(X[tr], yy[tr])
                     oof[te] = pipe.predict_proba(X[te])[:, 1]
-                auc = roc_auc_score(yy, oof)
+                    # Score in-fold with pair weights, as for within-agent AUC:
+                    # scores from different fold models are never ranked against
+                    # each other. The transferred score for a repository already
+                    # comes from a single fold model, so the comparison is symmetric.
+                    n_pos_te = int(yy[te].sum())
+                    pairs = n_pos_te * (len(te) - n_pos_te)
+                    if pairs:
+                        pair_sum += pairs * roc_auc_score(yy[te], oof[te])
+                        pair_n += pairs
+                auc_pooled_folds = roc_auc_score(yy, oof)
             except ValueError:
                 continue
+            if not pair_n:
+                continue
             local_rows.append({"feature_set": feat_name, "repo_id": rid, "n": len(sub),
-                               "positive_rate": float(yy.mean()), "local_auc": float(auc),
+                               "positive_rate": float(yy.mean()), "local_auc": float(pair_sum / pair_n),
+                               "local_auc_pooled_folds": float(auc_pooled_folds),
                                "transferred_auc": float(roc_auc_score(yy, sub[OOF["Full model"]]))})
     local = pd.DataFrame(local_rows)
     local.to_csv(tdir / "local_refit.csv", index=False)
@@ -502,6 +534,28 @@ def main() -> None:
         })
     pd.DataFrame(ls_rows).to_csv(tdir / "local_refit_by_size.csv", index=False)
     print(summary.to_string(), flush=True)
+
+    # ---------- r5: within-agent AUC restricted to within-repository pairs ----------
+    # Within-agent AUC still ranks PRs across repositories. Restricting the pairs
+    # to the same repository (pair-weighted over the agent's repositories with
+    # both classes; each repository sits inside one fold, so no fold mixing)
+    # separates agent-internal repository composition from change content.
+    wr_rows = []
+    for agent_name, sub in m.groupby("agent"):
+        for model_name, col in OOF.items():
+            pair_sum, pair_n, n_repos = 0.0, 0, 0
+            for _, d in sub.groupby("repo_id"):
+                n_pos = int(d["high_effort"].sum())
+                pairs = n_pos * (len(d) - n_pos)
+                if pairs:
+                    pair_sum += pairs * roc_auc_score(d["high_effort"], d[col])
+                    pair_n += pairs
+                    n_repos += 1
+            wr_rows.append({"agent": agent_name, "model": model_name, "n": len(sub),
+                            "n_repos_with_both_classes": n_repos,
+                            "roc_auc_within_repo": float(pair_sum / pair_n) if pair_n else np.nan})
+    pd.DataFrame(wr_rows).to_csv(tdir / "within_agent_within_repo_auc.csv", index=False)
+    print("within-agent within-repository AUC done", flush=True)
 
     # subset-208 selection stats
     elig_mask = m["repo_id"].isin(eligible)

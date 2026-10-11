@@ -41,6 +41,49 @@ within-repository median 0.556 over 195 repositories; matched-capacity global
 coverage 57.1% against 16.3% local; any-of-five global miss 73.7%; combined-policy
 cost 31.6 points at a 20% global budget. Every direction from Revision 4 held.
 
+### Revision 5 follow-up (2026-10-10, after an independent re-read of the repaired passages)
+
+Three additions and two corrections, each decided before its result was seen;
+`run_analysis_v2.py`, `robustness_addenda.py` and `revision_addenda.py` re-run end to
+end. Every previously reported number reproduced exactly (`analysis_matrix.parquet`
+byte-identical; only the tables named below changed).
+
+1. Local refits scored in-fold (`local_refit.csv`, `local_refit_summary.csv`,
+   `local_refit_by_size.csv`). The per-repository refit pooled out-of-fold scores from
+   up to five fold models before computing AUC, the fold mixing that item 2 of
+   Revision 5 removed from the within-agent AUC; the transferred score for a
+   repository comes from a single fold model, so the comparison was asymmetric.
+   `local_auc` is now the pair-weighted in-fold AUC; the pooled value is kept as
+   `local_auc_pooled_folds`. Full-feature refits: 0.562 against 0.562 for the
+   transferred model (paired p = 0.99; previously 0.546, p = 0.36); by band, 10-19
+   PRs -0.019 (p = 0.41), 20-49 -0.026 (p = 0.48), 50+ +0.084 (0.596 vs 0.513,
+   p = 0.010, Holm-adjusted 0.03). The crossover at 50 or more PRs stands; most of
+   the small-repository deficit was the artifact.
+2. Within-agent AUC restricted to within-repository pairs
+   (`within_agent_within_repo_auc.csv`), pair-weighted over each agent's repositories
+   with both classes. Inside Codex repositories the full model scores 0.505 and the
+   context-only model 0.500, so the sub-chance within-agent values (0.368, 0.314)
+   are repository composition inside the agent.
+3. Raw size, ranked descending, as an unfitted within-repository reference
+   (`within_repo_auc.csv`, model `Raw size (descending)`; `within_repo_auc_summary.csv`):
+   median 0.549, mean 0.542 over the 195 evaluation repositories, against 0.480 for
+   the fitted linear size model, whose pooled direction runs against the local one.
+4. Global enrichment interval (`gate_enrichment.csv`, global rows): repository-cluster
+   bootstrap in which the global queue is re-ranked within each resample; any-of-five
+   1.32x, 95% CI 1.04-1.55. The per-repository rows are unchanged.
+5. Ordering diagnostic (`snapshot_ordering.csv`, columns
+   `review_cites_commit_before_listing` and `review_cites_opening_commit_before_listing`;
+   `summary.json` cohort_flow): 232 retained PRs contain a review that cites a commit
+   before that commit's first listed `committed` entry (an earlier hand count against
+   the last listing gave 233); none involves the opening commit.
+
+Paper wording in the same pass: the Holm-adjusted bootstrap p-values from
+`pooled_increment_pvalues.csv` (0.09 full vs size, 0.10 full vs context) are now cited;
+the coefficient qualifier reads "languages that occur in five or fewer repositories"
+(Zig 3, Mojo 1, Solidity 5 cohort repositories); and "no learned policy" became "no
+fitted change-feature model", since the context-only model's within-repository order is
+the descending-size tie-break.
+
 ## Revision 4 (2026-08-21) — current analysis
 
 The primary cohort now requires that the opening snapshot verifiably precedes any human

@@ -21,6 +21,8 @@
     "excluded_unorderable": 118,
     "excluded_feedback_before_snapshot": 443,
     "excluded_review_unverifiable": 93,
+    "retained_review_cites_commit_before_first_listing": 232,
+    "retained_review_cites_opening_commit_before_first_listing": 0,
     "analysis_cohort_closed_noninstant": 20624,
     "opened_by_later_commit": 3000,
     "single_commit_sensitivity_cohort": 10865,
@@ -64,6 +66,11 @@
       "count": 195,
       "mean": 0.5778726896324351,
       "median": 0.5562770562770563
+    },
+    "Raw size (descending)": {
+      "count": 195,
+      "mean": 0.5422353047683184,
+      "median": 0.5486590038314176
     },
     "Size + topology model": {
       "count": 195,

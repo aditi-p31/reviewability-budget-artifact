@@ -215,6 +215,18 @@ def snapshot_ordering(data_dir: Path, cohort: pd.DataFrame) -> pd.DataFrame:
     committed = tl[tl["event"] == "committed"][["pr_id", "commit_id", "row"]]
     opening = opening.merge(committed, left_on=["id", "sha"], right_on=["pr_id", "commit_id"], how="left")
     opening = opening.groupby("id", as_index=False)["row"].min().rename(columns={"row": "commit_row"})
+    # Diagnostic for the ordering rule's error direction: a ``reviewed`` event
+    # that cites a commit before that commit's first ``committed`` listing means
+    # the timeline lists the commit later than its content was visible (as after
+    # a force-push or a duplicated block of events). A later listing can only
+    # place the opening snapshot later, that is, toward exclusion.
+    cited = tl[tl["event"] == "reviewed"][["pr_id", "commit_id", "row"]]
+    first_listing = committed.groupby(["pr_id", "commit_id"], as_index=False)["row"].min().rename(columns={"row": "first_listed_row"})
+    early_cite = cited.merge(first_listing, on=["pr_id", "commit_id"])
+    early_cite = early_cite[early_cite["row"] < early_cite["first_listed_row"]]
+    early_cite = early_cite.merge(opening, left_on="pr_id", right_on="id", how="left")
+    early_cite_prs = set(early_cite["pr_id"])
+    early_cite_opening_prs = set(early_cite.loc[early_cite["first_listed_row"] == early_cite["commit_row"], "pr_id"])
 
     authors = pd.read_parquet(data_dir / "pull_request.parquet", columns=["id", "user"]).rename(columns={"user": "pr_author"})
     comments = pd.read_parquet(data_dir / "pr_comments.parquet", columns=["user", "user_type"])
@@ -272,7 +284,9 @@ def snapshot_ordering(data_dir: Path, cohort: pd.DataFrame) -> pd.DataFrame:
     src_unv = out["t_source_only_feedback"].notna() & ~src_first & ~src_after
     out["review_unverifiable"] = out["orderable"] & ~out["feedback_first"] & (row_unv | src_unv)
     out["snapshot_precedes_feedback"] = out["orderable"] & ~out["feedback_first"] & ~out["review_unverifiable"]
-    out = out[["id", "orderable", "snapshot_precedes_feedback", "feedback_first", "review_unverifiable", "commit_row", "first_feedback_row", "first_unattributable_review_row", "t_source_only_feedback"]]
+    out["review_cites_commit_before_listing"] = out["id"].isin(early_cite_prs)
+    out["review_cites_opening_commit_before_listing"] = out["id"].isin(early_cite_opening_prs)
+    out = out[["id", "orderable", "snapshot_precedes_feedback", "feedback_first", "review_unverifiable", "commit_row", "first_feedback_row", "first_unattributable_review_row", "t_source_only_feedback", "review_cites_commit_before_listing", "review_cites_opening_commit_before_listing"]]
 
     # Ordering statistics: how many timeline events carry a timestamp, and how
     # often consecutive timestamped events within a PR appear out of time order.
@@ -334,11 +348,16 @@ def load_cohort(data_dir: Path, ordering_out: Path | None = None) -> tuple[pd.Da
         ordering.to_csv(ordering_out, index=False)
     for key, value in ordering.attrs["ordering_stats"].items():
         flow[f"ordering_{key}"] = value
-    cohort = cohort.merge(ordering[["id", "orderable", "snapshot_precedes_feedback", "feedback_first", "review_unverifiable"]], on="id", how="left")
+    cohort = cohort.merge(ordering[["id", "orderable", "snapshot_precedes_feedback", "feedback_first", "review_unverifiable", "review_cites_commit_before_listing", "review_cites_opening_commit_before_listing"]], on="id", how="left")
     flow["excluded_unorderable"] = int((~cohort["orderable"]).sum())
     flow["excluded_feedback_before_snapshot"] = int(cohort["feedback_first"].sum())
     flow["excluded_review_unverifiable"] = int(cohort["review_unverifiable"].sum())
     cohort = cohort[cohort["snapshot_precedes_feedback"]].copy()
+    # Retained PRs in which a review cites a commit before that commit's first
+    # listing, and the subset in which that commit is the opening commit.
+    flow["retained_review_cites_commit_before_first_listing"] = int(cohort["review_cites_commit_before_listing"].sum())
+    flow["retained_review_cites_opening_commit_before_first_listing"] = int(cohort["review_cites_opening_commit_before_listing"].sum())
+    cohort = cohort.drop(columns=["review_cites_commit_before_listing", "review_cites_opening_commit_before_listing"])
     flow["analysis_cohort_closed_noninstant"] = int(len(cohort))
     flow["opened_by_later_commit"] = int((cohort["opening_commit_order"] > 0).sum())
     flow["single_commit_sensitivity_cohort"] = int((cohort["commit_count"] == 1).sum())
@@ -904,6 +923,11 @@ def run() -> None:
         agent_table = same_fold_grouped_auc(analysis_matrix, column_name, "agent", "high_effort", min_group=50)
         agent_table["model"] = model_name
         within_agent_frames.append(agent_table)
+    # Raw size ranked descending, an unfitted within-repository reference: the
+    # fitted size model's pooled coefficients can run against the local direction.
+    raw_size_table = grouped_auc(analysis_matrix, "total_changes", "repo_id", "high_effort", min_group=10)
+    raw_size_table["model"] = "Raw size (descending)"
+    within_repo_frames.append(raw_size_table)
     within_repo = pd.concat(within_repo_frames, ignore_index=True)
     within_repo.to_csv(table_dir / "within_repo_auc.csv", index=False)
     within_agent = pd.concat(within_agent_frames, ignore_index=True)
