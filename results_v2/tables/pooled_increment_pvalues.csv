@@ -1,4 +1,4 @@
 comparison,difference,bootstrap_p,holm_p
-full_minus_size,0.005893324799826516,0.059,0.177
-full_minus_context,0.003827427175420617,0.316,0.316
-size_minus_context,-0.002065897624405899,0.069,0.177
+full_minus_size,0.006764351075834618,0.03,0.09
+full_minus_context,0.006342230498694534,0.052,0.104
+size_minus_context,-0.0004221205771400838,0.497,0.497

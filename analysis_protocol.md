@@ -2,6 +2,45 @@
 
 This document records the executed analysis. It is not a preregistration; it was frozen after the schema audit and before manuscript interpretation was finalized.
 
+## Revision 5 (2026-10-10) — after the third external review
+
+Four corrections, decided before their results were seen, then one full rerun.
+
+1. Checkpoint ordering (`run_analysis_v2.py`, `snapshot_ordering`). The timeline's
+   `reviewed` events carry no actor, so the earlier filter compared the opening
+   commit only with comments. Reviews are now attributed to `pr_reviews`
+   positionally where the per-PR counts agree; comments and reviews present in
+   the source tables but absent from the timeline are bracketed by timestamp
+   against the stamped events on either side of the opening commit row. PRs with
+   attributable human non-author feedback at or before the snapshot are excluded
+   as feedback-first (443, of which 297 Copilot); PRs where an unattributable
+   review or a source-only timestamp inside the bracket could precede the
+   snapshot are excluded as unverifiable (93). Cohort: 20,819 -> 20,624 PRs,
+   2,222 -> 2,209 repositories; `snapshot_ordering.csv` carries the three-way
+   classification and `summary.json` the counts.
+2. Within-agent AUC (`within_agent_auc.csv`). Out-of-fold scores from five fold
+   models were previously pooled before computing within-agent AUC; fold 0 has a
+   different class mix, which distorted the Codex figure. Each row's fold is now
+   recorded (`cv_fold` in the analysis matrix) and within-agent AUC is computed
+   inside each fold and averaged with pair weights; the pooled value is kept as
+   `roc_auc_pooled`.
+3. Gate emergence (`gate_emergence.csv`). The earlier computation dropped commit
+   identity and kept the largest row per PR/file. Gates are now evaluated on the
+   cumulative diff against the PR base (files summed over commits from the
+   opening checkpoint onward; files added and later removed within the PR are
+   dropped), with the opening checkpoint reproducing the cohort flags exactly.
+   Share of final-gated PRs whose first gate appears after the opening commit:
+   32.4% (authentication 56.9%).
+4. Repository-local enrichment null (`gate_enrichment.csv`,
+   `local_matched_random.csv`). The local queue escalates floor(0.2 n_r) PRs per
+   repository, so the null is now random selection at each repository's own quota
+   rather than a uniform rate, with repository-cluster intervals; the global queue
+   is unchanged.
+Headline effects: pooled full 0.812 (agent-only 0.811, context-only 0.806);
+within-repository median 0.556 over 195 repositories; matched-capacity global
+coverage 57.1% against 16.3% local; any-of-five global miss 73.7%; combined-policy
+cost 31.6 points at a 20% global budget. Every direction from Revision 4 held.
+
 ## Revision 4 (2026-08-21) — current analysis
 
 The primary cohort now requires that the opening snapshot verifiably precedes any human

@@ -11,6 +11,8 @@ All outputs land in results_v2/tables/. Sections map to the meta-review fix list
   (per_repo_decomposition.csv)
 - fix 11: Minh-style >500-additions flag and raw-size queue (minh_baselines.csv)
 - fix 12: gate prevalence among instant merges (instant_merge_gates.csv)
+- r5: matched within-repository random baseline for the local queue
+  (local_matched_random.csv; matched null in gate_enrichment.csv)
 """
 
 from __future__ import annotations
@@ -295,8 +297,21 @@ def main() -> None:
     # A queue independent of the gates would select gated PRs at the cohort rate
     # (enrichment 1.0) and therefore miss (1 - capacity) of them. Reporting
     # enrichment per gate shows the selection is systematic and gate-specific.
+    # The repository-local queue escalates floor(0.2 n_r) PRs in repository r, so
+    # a PR there is selected with probability p_r = floor(0.2 n_r) / n_r (zero
+    # below five PRs), not with the pooled load. Its matched null is random
+    # selection within each repository at those quotas: a gate with g_r gated PRs
+    # in repository r expects sum_r p_r g_r / G of its G gated PRs to be selected.
+    # Intervals resample repositories; a separate generator keeps the shared RNG
+    # stream, and so every other bootstrap table, unchanged.
     enrich_rows = []
     score = m[OOF["Full model"]]
+    rl_n = m.groupby("repo_id").size()
+    rl_ids = rl_n.index.to_numpy()
+    rl_p = (np.floor(rl_n * 0.20) / rl_n).to_numpy()
+    rl_rng = np.random.default_rng(SEED)
+    rl_counts = np.stack([np.bincount(rl_rng.integers(0, len(rl_ids), len(rl_ids)), minlength=len(rl_ids))
+                          for _ in range(B)]).astype(float)
     for capacity, label in ((0.20, "global"), (None, "per_repo")):
         if label == "global":
             k = int(np.floor(len(m) * 0.20))
@@ -314,13 +329,62 @@ def main() -> None:
         for name, col in GATES.items():
             base = m[col].astype(bool).mean()
             got = sel[col].astype(bool).mean() if len(sel) else np.nan
+            selected_share = float(sel[col].astype(bool).sum() / m[col].astype(bool).sum())
+            expected_share, enrichment, ci_low, ci_high = realized, (float(got / base) if base else np.nan), np.nan, np.nan
+            if label == "per_repo":
+                g_r = m[col].astype(bool).groupby(m["repo_id"]).sum().reindex(rl_ids).to_numpy(float)
+                s_r = sel[col].astype(bool).groupby(sel["repo_id"]).sum().reindex(rl_ids, fill_value=0).to_numpy(float)
+                expected_share = float((rl_p * g_r).sum() / g_r.sum())
+                enrichment = selected_share / expected_share if expected_share else np.nan
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    boot = (rl_counts @ s_r) / (rl_counts @ (rl_p * g_r))
+                boot = boot[np.isfinite(boot)]
+                ci_low, ci_high = float(np.quantile(boot, 0.025)), float(np.quantile(boot, 0.975))
             enrich_rows.append({
                 "queue": label, "gate": name, "realized_capacity": realized,
-                "independence_null_miss": 1 - realized,
-                "observed_miss": 1 - float(sel[col].astype(bool).sum() / m[col].astype(bool).sum()),
-                "enrichment": float(got / base) if base else np.nan,
+                "independence_null_miss": 1 - expected_share,
+                "observed_miss": 1 - selected_share,
+                "enrichment": enrichment,
+                "realized_selected_share": selected_share, "expected_selected_share": expected_share,
+                "enrichment_ci_low": ci_low, "enrichment_ci_high": ci_high,
             })
     pd.DataFrame(enrich_rows).to_csv(tdir / "gate_enrichment.csv", index=False)
+
+    # ---------- r5: matched random baseline for the repository-local queue ----------
+    # Random selection within each repository at the same per-repository quotas
+    # covers sum_r p_r events_r / total events in expectation. Each local policy's
+    # realized coverage is set against that baseline, with a repository-cluster
+    # interval on the difference (same resamples as the enrichment intervals).
+    rl_events = m.groupby("repo_id")["feedback_events"].sum().reindex(rl_ids).to_numpy(float)
+    rl_boot_events = rl_counts @ rl_events
+    lm_rows = []
+    for variant, at_least_one in (("floor_20pct", False), ("at_least_one_slot", True)):
+        quota = np.floor(rl_n * 0.20).astype(int)
+        if at_least_one:
+            quota = quota.clip(lower=1)
+        p_r = (quota / rl_n).to_numpy()
+        matched = float((p_r * rl_events).sum() / rl_events.sum())
+        boot_matched = (rl_counts @ (p_r * rl_events)) / rl_boot_events
+        for name, col in (("Learned reviewability model", OOF["Full model"]),
+                          ("Context-only model", OOF["Context-only model"]),
+                          ("Reviewability points", "reviewability_points"),
+                          ("Size-only model", OOF["Size-only model"])):
+            parts = [sub.sort_values([col, "total_changes"], ascending=[False, False], kind="mergesort").head(quota[rid])
+                     for rid, sub in m.groupby("repo_id", sort=False) if quota[rid]]
+            flagged = pd.concat(parts)
+            sel_r = flagged.groupby("repo_id")["feedback_events"].sum().reindex(rl_ids, fill_value=0).to_numpy(float)
+            cov = float(sel_r.sum() / rl_events.sum())
+            assert np.isclose(cov, coverage_at(m, col, 0.20, per_repo=True, at_least_one=at_least_one))
+            diff = (rl_counts @ sel_r) / rl_boot_events - boot_matched
+            diff = diff[np.isfinite(diff)]
+            lm_rows.append({
+                "variant": variant, "policy": name, "load_share": float(quota.sum() / len(m)),
+                "matched_random_coverage": matched, "realized_coverage": cov,
+                "diff_pp": 100 * (cov - matched),
+                "diff_ci_low_pp": 100 * float(np.quantile(diff, 0.025)),
+                "diff_ci_high_pp": 100 * float(np.quantile(diff, 0.975)),
+            })
+    pd.DataFrame(lm_rows).to_csv(tdir / "local_matched_random.csv", index=False)
 
     # ---------- r2 audit: within-repository results stratified by repository size ----------
     wr = pd.read_csv(tdir / "within_repo_auc.csv")

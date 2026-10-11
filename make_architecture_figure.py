@@ -27,8 +27,8 @@ def box(ax, x, y, width, height, title, body, color, title_color="white"):
         facecolor=color,
     )
     ax.add_patch(header)
-    ax.text(x + width / 2, y + height - 0.055, title, ha="center", va="center", color=title_color, weight="bold", fontsize=12)
-    ax.text(x + width / 2, y + (height - 0.11) / 2, body, ha="center", va="center", color="#263238", fontsize=10.2, linespacing=1.35)
+    ax.text(x + width / 2, y + height - 0.055, title, ha="center", va="center", color=title_color, weight="bold", fontsize=15)
+    ax.text(x + width / 2, y + (height - 0.11) / 2 - 0.012, body, ha="center", va="center", color="#263238", fontsize=13.2, linespacing=1.12)
 
 
 def arrow(ax, start, end, color="#546E7A", text=None, text_offset=(0, 0)):
@@ -42,7 +42,7 @@ def arrow(ax, start, end, color="#546E7A", text=None, text_offset=(0, 0)):
             text,
             ha="center",
             va="center",
-            fontsize=9.5,
+            fontsize=12,
             color=color,
             bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.5},
         )
@@ -51,19 +51,19 @@ def arrow(ax, start, end, color="#546E7A", text=None, text_offset=(0, 0)):
 def main():
     # The axes cover exactly the drawn content (x 0-1, y 0.21-1.0) so the tight
     # bounding box is the same under every matplotlib version.
-    fig, ax = plt.subplots(figsize=(13.5, 5.0))
+    fig, ax = plt.subplots(figsize=(13.5, 5.4))
     ax.set_xlim(0, 1)
     ax.set_ylim(0.21, 1.0)
     ax.axis("off")
 
-    ax.text(0.5, 0.96, "Dual-control reviewability budget", ha="center", va="center", fontsize=20, weight="bold", color="#17324D")
+    ax.text(0.5, 0.96, "Dual-control reviewability budget", ha="center", va="center", fontsize=23, weight="bold", color="#17324D")
     ax.text(
         0.5,
         0.915,
         "Review workload is budgeted; sensitive change is never traded away.",
         ha="center",
         va="center",
-        fontsize=11.5,
+        fontsize=14,
         color="#52616B",
     )
 
@@ -88,7 +88,7 @@ def main():
         "Two independent decisions",
         ha="center",
         va="center",
-        fontsize=10.5,
+        fontsize=13,
         weight="bold",
         color="#17324D",
         bbox=dict(facecolor="white", edgecolor="none", pad=2.0),

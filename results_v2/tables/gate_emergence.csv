@@ -1,7 +1,7 @@
-gate,gated_at_checkpoint,gated_cumulative,first_gate_after_opening,share_of_cumulative_emerging_later
-hard_gate,3666,5550,1904,0.34306306306306306
-touches_auth,461,1060,599,0.5650943396226416
-touches_migration,285,612,327,0.5343137254901961
-touches_ci,745,1606,861,0.5361145703611457
-touches_dependencies,1712,3091,1379,0.44613393723714007
-test_deletion_flag,806,1478,705,0.4769959404600812
+gate,gated_at_checkpoint,gated_cumulative,first_gate_after_opening,share_of_cumulative_emerging_later,definition,opening_checkpoint_mismatches
+hard_gate,3621,5283,1710,0.32367972742759793,cumulative_diff_vs_base,0
+touches_auth,453,1022,582,0.5694716242661448,cumulative_diff_vs_base,0
+touches_migration,283,595,316,0.5310924369747899,cumulative_diff_vs_base,0
+touches_ci,731,1568,840,0.5357142857142857,cumulative_diff_vs_base,0
+touches_dependencies,1690,3010,1341,0.445514950166113,cumulative_diff_vs_base,0
+test_deletion_flag,802,1201,436,0.3630308076602831,cumulative_diff_vs_base,0

@@ -192,13 +192,19 @@ def snapshot_ordering(data_dir: Path, cohort: pd.DataFrame) -> pd.DataFrame:
     """Establish that the opening snapshot precedes the first human feedback event.
 
     AIDev carries no commit timestamps, but pr_timeline preserves GitHub's event
-    order (the returned frame's ``attrs["ordering_stats"]`` counts timestamped events
-    and out-of-order adjacent pairs). Each PR's opening commit
-    is located by its sha among the timeline's ``committed`` events, and compared
-    in row order with the first ``commented``/``reviewed`` event by a human
-    (user_type ``User``) other than the PR author. Returns one row per cohort PR
-    with ``snapshot_precedes_feedback`` (True when no human feedback exists or
-    the opening commit comes first) and ``orderable`` (opening commit found).
+    order. Each PR's opening commit is located by its sha among the ``committed``
+    events. Human feedback is located three ways: ``commented`` rows carry an
+    actor and are compared by row; ``reviewed`` rows carry no actor, so they are
+    attributed positionally to pr_reviews (both chronological within a PR) where
+    the per-PR counts agree; comments and reviews present in the source tables
+    but absent from the timeline have no row and are bracketed by timestamp
+    against the timestamped events on either side of the opening commit row.
+    A PR is ``feedback_first`` when attributable human non-author feedback is
+    at or before the commit row (or timestamped at or before the last stamped
+    event preceding it); ``review_unverifiable`` when an unattributable review
+    row, or a source-only feedback timestamp inside the unstamped bracket, could
+    precede the snapshot; ``snapshot_precedes_feedback`` otherwise. Returns one
+    row per cohort PR; ``attrs["ordering_stats"]`` holds the event counts.
     """
     tl = pd.read_parquet(data_dir / "pr_timeline.parquet").reset_index().rename(columns={"index": "row"})
     commits = pd.read_parquet(data_dir / "pr_commits.parquet", columns=["pr_id", "sha"]).drop_duplicates()
@@ -210,23 +216,63 @@ def snapshot_ordering(data_dir: Path, cohort: pd.DataFrame) -> pd.DataFrame:
     opening = opening.merge(committed, left_on=["id", "sha"], right_on=["pr_id", "commit_id"], how="left")
     opening = opening.groupby("id", as_index=False)["row"].min().rename(columns={"row": "commit_row"})
 
-    authors = pd.read_parquet(data_dir / "pull_request.parquet", columns=["id", "user"])
+    authors = pd.read_parquet(data_dir / "pull_request.parquet", columns=["id", "user"]).rename(columns={"user": "pr_author"})
     comments = pd.read_parquet(data_dir / "pr_comments.parquet", columns=["user", "user_type"])
-    reviews = pd.read_parquet(data_dir / "pr_reviews.parquet", columns=["user", "user_type"])
-    humans = set(comments.loc[comments["user_type"] == "User", "user"]) | set(
-        reviews.loc[reviews["user_type"] == "User", "user"]
-    )
-    feedback = tl[tl["event"].isin(["commented", "reviewed"])].merge(authors, left_on="pr_id", right_on="id", how="left")
-    feedback = feedback[(feedback["actor"] != feedback["user"]) & feedback["actor"].isin(humans)]
-    first_feedback = feedback.groupby("pr_id")["row"].min().rename("first_feedback_row")
+    humans_c = set(comments.loc[comments["user_type"] == "User", "user"])
+    # Comments: timeline ``commented`` rows carry the actor.
+    fb_c = tl[tl["event"] == "commented"].merge(authors, left_on="pr_id", right_on="id", how="left")
+    fb_c = fb_c[(fb_c["actor"] != fb_c["pr_author"]) & fb_c["actor"].isin(humans_c)][["pr_id", "row"]]
+    # Reviews: timeline ``reviewed`` rows carry no actor. Attribute them to pr_reviews
+    # positionally (both chronological within a PR) where the per-PR counts agree;
+    # where they disagree, any review row before the snapshot makes ordering unverifiable.
+    rv = tl[tl["event"] == "reviewed"][["pr_id", "row"]].sort_values(["pr_id", "row"]).copy()
+    rv["k"] = rv.groupby("pr_id").cumcount()
+    ps = pd.read_parquet(data_dir / "pr_reviews.parquet", columns=["pr_id", "user", "user_type", "submitted_at"])
+    ps = ps.sort_values(["pr_id", "submitted_at"]).copy(); ps["k"] = ps.groupby("pr_id").cumcount()
+    ps = ps.merge(authors, left_on="pr_id", right_on="id", how="left")
+    ps["human_nonauthor"] = (ps["user_type"] == "User") & (ps["user"] != ps["pr_author"])
+    n_tl = rv.groupby("pr_id").size().rename("n_tl"); n_src = ps.groupby("pr_id").size().rename("n_src")
+    cnt = pd.concat([n_tl, n_src], axis=1).fillna(0).astype(int)
+    rv = rv.merge(ps[["pr_id", "k", "human_nonauthor"]], on=["pr_id", "k"], how="left").merge(cnt, left_on="pr_id", right_index=True, how="left")
+    rv["attributable"] = rv["n_tl"] == rv["n_src"]
+    fb_r = rv[rv["attributable"] & rv["human_nonauthor"].fillna(False)][["pr_id", "row"]]
+    first_feedback = pd.concat([fb_c, fb_r]).groupby("pr_id")["row"].min().rename("first_feedback_row")
+    first_unattrib_review = rv[~rv["attributable"]].groupby("pr_id")["row"].min().rename("first_unattributable_review_row")
+    # Source-only feedback: comments and reviews present in pr_comments / pr_reviews
+    # but absent from the timeline have no row. Bracket their timestamps against the
+    # timestamped timeline events on either side of the opening commit row.
+    stamped = tl[["pr_id", "row", "created_at"]].copy()
+    stamped["ts"] = pd.to_datetime(stamped["created_at"], utc=True, errors="coerce")
+    stamped = stamped[stamped["ts"].notna()].merge(opening[["id", "commit_row"]], left_on="pr_id", right_on="id", how="inner")
+    t_before = stamped[stamped["row"] < stamped["commit_row"]].groupby("id")["ts"].max().rename("t_before")
+    t_after = stamped[stamped["row"] > stamped["commit_row"]].groupby("id")["ts"].min().rename("t_after")
+    pc_all = pd.read_parquet(data_dir / "pr_comments.parquet", columns=["pr_id", "user", "user_type", "created_at"])
+    pc_all = pc_all.merge(authors, left_on="pr_id", right_on="id", how="left")
+    pc_all["ts"] = pd.to_datetime(pc_all["created_at"], utc=True, errors="coerce")
+    n_tl_c = tl[tl["event"] == "commented"].groupby("pr_id").size()
+    n_src_c = pc_all.groupby("pr_id").size()
+    mis_c = n_src_c[n_src_c > n_tl_c.reindex(n_src_c.index).fillna(0)].index
+    mis_r = cnt[cnt["n_src"] > cnt["n_tl"]].index
+    pc_h = pc_all[(pc_all["user_type"] == "User") & (pc_all["user"] != pc_all["pr_author"]) & pc_all["pr_id"].isin(mis_c)]
+    ps["ts"] = pd.to_datetime(ps["submitted_at"], utc=True, errors="coerce")
+    pr_h = ps[ps["human_nonauthor"] & ps["pr_id"].isin(mis_r)]
+    t_src = pd.concat([pc_h.groupby("pr_id")["ts"].min(), pr_h.groupby("pr_id")["ts"].min()], axis=1).min(axis=1).rename("t_source_only_feedback")
 
     out = cohort[["id"]].merge(opening, on="id", how="left")
     out = out.merge(first_feedback, left_on="id", right_index=True, how="left")
+    out = out.merge(first_unattrib_review, left_on="id", right_index=True, how="left")
+    out = out.merge(t_before, left_on="id", right_index=True, how="left").merge(t_after, left_on="id", right_index=True, how="left")
+    out = out.merge(t_src, left_on="id", right_index=True, how="left")
     out["orderable"] = out["commit_row"].notna()
-    out["snapshot_precedes_feedback"] = out["orderable"] & (
-        out["first_feedback_row"].isna() | (out["commit_row"] < out["first_feedback_row"])
-    )
-    out = out[["id", "orderable", "snapshot_precedes_feedback", "commit_row", "first_feedback_row"]]
+    row_first = out["first_feedback_row"].notna() & (out["commit_row"] >= out["first_feedback_row"])
+    src_first = out["t_source_only_feedback"].notna() & out["t_before"].notna() & (out["t_source_only_feedback"] <= out["t_before"])
+    out["feedback_first"] = out["orderable"] & (row_first | src_first)
+    row_unv = out["first_unattributable_review_row"].notna() & (out["commit_row"] >= out["first_unattributable_review_row"])
+    src_after = out["t_after"].notna() & (out["t_source_only_feedback"] >= out["t_after"])
+    src_unv = out["t_source_only_feedback"].notna() & ~src_first & ~src_after
+    out["review_unverifiable"] = out["orderable"] & ~out["feedback_first"] & (row_unv | src_unv)
+    out["snapshot_precedes_feedback"] = out["orderable"] & ~out["feedback_first"] & ~out["review_unverifiable"]
+    out = out[["id", "orderable", "snapshot_precedes_feedback", "feedback_first", "review_unverifiable", "commit_row", "first_feedback_row", "first_unattributable_review_row", "t_source_only_feedback"]]
 
     # Ordering statistics: how many timeline events carry a timestamp, and how
     # often consecutive timestamped events within a PR appear out of time order.
@@ -288,9 +334,10 @@ def load_cohort(data_dir: Path, ordering_out: Path | None = None) -> tuple[pd.Da
         ordering.to_csv(ordering_out, index=False)
     for key, value in ordering.attrs["ordering_stats"].items():
         flow[f"ordering_{key}"] = value
-    cohort = cohort.merge(ordering[["id", "orderable", "snapshot_precedes_feedback"]], on="id", how="left")
+    cohort = cohort.merge(ordering[["id", "orderable", "snapshot_precedes_feedback", "feedback_first", "review_unverifiable"]], on="id", how="left")
     flow["excluded_unorderable"] = int((~cohort["orderable"]).sum())
-    flow["excluded_feedback_before_snapshot"] = int((cohort["orderable"] & ~cohort["snapshot_precedes_feedback"]).sum())
+    flow["excluded_feedback_before_snapshot"] = int(cohort["feedback_first"].sum())
+    flow["excluded_review_unverifiable"] = int(cohort["review_unverifiable"].sum())
     cohort = cohort[cohort["snapshot_precedes_feedback"]].copy()
     flow["analysis_cohort_closed_noninstant"] = int(len(cohort))
     flow["opened_by_later_commit"] = int((cohort["opening_commit_order"] > 0).sum())
@@ -324,17 +371,24 @@ def make_pipeline(numeric_features: list[str]) -> Pipeline:
 
 
 def out_of_fold_predictions(
-    frame: pd.DataFrame, numeric_features: list[str], target: str, splits: int = 5
+    frame: pd.DataFrame,
+    numeric_features: list[str],
+    target: str,
+    splits: int = 5,
+    fold_out: np.ndarray | None = None,
 ) -> np.ndarray:
+    """Out-of-fold scores; when ``fold_out`` is given, each row's held-out fold index is written into it."""
     y = frame[target].astype(int).to_numpy()
     groups = frame["repo_id"].to_numpy()
     features = frame[numeric_features + CATEGORICAL_CONTROLS]
     predictions = np.full(len(frame), np.nan)
     cv = StratifiedGroupKFold(n_splits=splits, shuffle=True, random_state=SEED)
-    for train, test in cv.split(features, y, groups):
+    for fold, (train, test) in enumerate(cv.split(features, y, groups)):
         pipeline = make_pipeline(numeric_features)
         pipeline.fit(features.iloc[train], y[train])
         predictions[test] = pipeline.predict_proba(features.iloc[test])[:, 1]
+        if fold_out is not None:
+            fold_out[test] = fold
     if np.isnan(predictions).any():
         raise RuntimeError("Out-of-fold prediction vector is incomplete")
     return predictions
@@ -359,6 +413,43 @@ def grouped_auc(frame: pd.DataFrame, score_column: str, group_column: str, targe
                 "n": len(subset),
                 "positive_rate": float(subset[target].mean()),
                 "roc_auc": float(roc_auc_score(subset[target], subset[score_column])),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def same_fold_grouped_auc(
+    frame: pd.DataFrame, score_column: str, group_column: str, target: str, min_group: int,
+    fold_column: str = "cv_fold",
+) -> pd.DataFrame:
+    """Group AUC computed inside each CV fold, then averaged with pair weights.
+
+    Out-of-fold scores come from separately fitted fold models whose scales differ,
+    so pooling them across folds can distort a group's AUC. Each fold's held-out
+    rows for the group are scored on their own (folds lacking both classes are
+    skipped) and weighted by n_pos * n_neg. The pooled AUC is kept as roc_auc_pooled.
+    """
+    rows = []
+    for group, subset in frame.groupby(group_column):
+        if len(subset) < min_group or subset[target].nunique() < 2:
+            continue
+        weighted, total_pairs, folds_used = 0.0, 0, 0
+        for _, fold in subset.groupby(fold_column):
+            positives = int(fold[target].sum())
+            pairs = positives * (len(fold) - positives)
+            if pairs == 0:
+                continue
+            weighted += pairs * roc_auc_score(fold[target], fold[score_column])
+            total_pairs += pairs
+            folds_used += 1
+        rows.append(
+            {
+                group_column: group,
+                "n": len(subset),
+                "positive_rate": float(subset[target].mean()),
+                "roc_auc": float(weighted / total_pairs) if total_pairs else np.nan,
+                "roc_auc_pooled": float(roc_auc_score(subset[target], subset[score_column])),
+                "n_folds_used": folds_used,
             }
         )
     return pd.DataFrame(rows)
@@ -588,30 +679,73 @@ def gate_queue_overlap(
 def gate_emergence(cohort: pd.DataFrame, data_dir: Path) -> pd.DataFrame:
     """How many gated PRs acquire their first gate after the opening commit.
 
-    Path gates are recomputed over every file touched in any commit of the PR
-    and compared with the checkpoint (opening-snapshot) gates. Only the
-    emergence counts are reported: gates that appear in later commits are
-    partly responses to review, so they are not decision-time information and
-    are not used for the attention or policy analyses.
+    The five triggers are evaluated on the cumulative diff against the PR base,
+    keeping commit identity. Commits are ordered by pr_commits listing position
+    and considered from the opening (first non-empty) commit onward. At commit k
+    the cumulative diff is every file touched in those commits up to k, minus
+    files the PR added and later removed, with additions and deletions summed per
+    file, so a removed test file counts only if the PR did not add it. Path and
+    test taxonomies come from aggregate_change_features, so the opening checkpoint
+    reproduces the cohort's checkpoint flags (opening_checkpoint_mismatches counts
+    any disagreement). gated_cumulative is the gate in the final cumulative diff;
+    first_gate_after_opening is gated there but not at the opening checkpoint.
+    Only the emergence counts are reported: gates that appear in later commits are
+    partly responses to review, so they are not decision-time information and are
+    not used for the attention or policy analyses.
     """
+    commits = pd.read_parquet(data_dir / "pr_commits.parquet", columns=["pr_id", "sha"])
+    commits["commit_order"] = commits.groupby("pr_id", sort=False).cumcount()
+    commits = commits.groupby(["pr_id", "sha"], sort=False, as_index=False)["commit_order"].min()
     details = pd.read_parquet(
         data_dir / "pr_commit_details.parquet",
-        columns=["pr_id", "filename", "status", "additions", "deletions"],
+        columns=["sha", "pr_id", "filename", "status", "additions", "deletions"],
     )
-    details = details[details["pr_id"].isin(cohort["id"])]
-    cumulative = aggregate_change_features(details)
+    details = details.merge(cohort[["id", "opening_commit_order"]], left_on="pr_id", right_on="id", how="inner")
+    details = details.merge(commits, on=["pr_id", "sha"], how="inner")
+    details = details[details["commit_order"] >= details["opening_commit_order"]].copy()
+    details["filename"] = details["filename"].fillna("(unknown)").astype(str)
+    for column in ("additions", "deletions"):
+        details[column] = pd.to_numeric(details[column], errors="coerce").fillna(0).clip(lower=0)
+    # Same duplicate rule as aggregate_change_features: keep the largest row per commit and file.
+    details["line_changes"] = details["additions"] + details["deletions"]
+    details = details.sort_values("line_changes", ascending=False).drop_duplicates(["pr_id", "sha", "filename"])
+    details = details.sort_values(["pr_id", "commit_order"], kind="mergesort")
+    details["added"] = details["status"].eq("added")
+
+    def cumulative_diff(rows: pd.DataFrame) -> pd.DataFrame:
+        per_file = rows.groupby(["pr_id", "filename"], sort=False).agg(
+            last_status=("status", "last"),
+            added_in_pr=("added", "max"),
+            additions=("additions", "sum"),
+            deletions=("deletions", "sum"),
+        )
+        removed = per_file["last_status"].eq("removed")
+        status = per_file["last_status"].mask(per_file["added_in_pr"], "added").mask(removed, "removed")
+        per_file = per_file.assign(status=status)[~(per_file["added_in_pr"] & removed)]
+        return per_file.reset_index()[["pr_id", "filename", "status", "additions", "deletions"]]
+
     gates = ["hard_gate", "touches_auth", "touches_migration", "touches_ci", "touches_dependencies", "test_deletion_flag"]
-    joined = cohort[["id"] + gates].merge(cumulative[["pr_id"] + gates], left_on="id", right_on="pr_id", suffixes=("_checkpoint", "_cumulative"))
+    checkpoints = {
+        "opening": details[details["commit_order"] == details["opening_commit_order"]],
+        "final": details,
+    }
+    flags = {}
+    for name, rows in checkpoints.items():
+        features = aggregate_change_features(cumulative_diff(rows)).set_index("pr_id")[gates]
+        flags[name] = features.reindex(cohort["id"], fill_value=0).astype(bool)
     rows = []
     for gate in gates:
-        at_checkpoint = joined[f"{gate}_checkpoint"].astype(bool)
-        cumulative_flag = joined[f"{gate}_cumulative"].astype(bool)
+        at_checkpoint = flags["opening"][gate].to_numpy()
+        cumulative_flag = flags["final"][gate].to_numpy()
+        emerging = int((cumulative_flag & ~at_checkpoint).sum())
         rows.append({
             "gate": gate,
             "gated_at_checkpoint": int(at_checkpoint.sum()),
             "gated_cumulative": int(cumulative_flag.sum()),
-            "first_gate_after_opening": int((cumulative_flag & ~at_checkpoint).sum()),
-            "share_of_cumulative_emerging_later": float((cumulative_flag & ~at_checkpoint).sum() / cumulative_flag.sum()) if cumulative_flag.sum() else np.nan,
+            "first_gate_after_opening": emerging,
+            "share_of_cumulative_emerging_later": float(emerging / cumulative_flag.sum()) if cumulative_flag.sum() else np.nan,
+            "definition": "cumulative_diff_vs_base",
+            "opening_checkpoint_mismatches": int((at_checkpoint != cohort[gate].astype(bool).to_numpy()).sum()),
         })
     return pd.DataFrame(rows)
 
@@ -671,7 +805,7 @@ def make_figures(policy: pd.DataFrame, gradient: pd.DataFrame, within_repo: pd.D
     ax.set(xlabel="PRs escalated (%)", ylabel="Human-feedback events covered (%)")
     ax.set_xlim(4, 31)
     ax.set_ylim(0, 100)
-    ax.legend(frameon=True, fontsize=10)
+    ax.legend(frameon=True, fontsize=15)
     fig.tight_layout()
     fig.savefig(output_dir / "policy_utility.png", dpi=220)
     plt.close(fig)
@@ -683,7 +817,7 @@ def make_figures(policy: pd.DataFrame, gradient: pd.DataFrame, within_repo: pd.D
     axes[0].yaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
     axes[1].set(xlabel="Reviewability-points band", ylabel="Mean human-feedback events")
     for axis in axes:
-        axis.tick_params(axis="x", rotation=25)
+        axis.tick_params(axis="x", rotation=25, labelsize=13)
     fig.tight_layout()
     fig.savefig(output_dir / "budget_gradient.png", dpi=220)
     plt.close(fig)
@@ -717,9 +851,11 @@ def run() -> None:
     cohort, flow = load_cohort(args.data_dir, args.output_dir / "tables" / "snapshot_ordering.csv")
 
     predictions: dict[str, np.ndarray] = {}
+    # Fold assignment depends only on the outcome and repo groups, so it is shared by every model.
+    cv_fold = np.full(len(cohort), -1)
     metrics_rows = []
     for model_name, feature_list in MODEL_FEATURES.items():
-        prediction = out_of_fold_predictions(cohort, feature_list, "high_effort")
+        prediction = out_of_fold_predictions(cohort, feature_list, "high_effort", fold_out=cv_fold)
         predictions[model_name] = prediction
         metrics_rows.append({"model": model_name, **model_metrics(cohort["high_effort"], prediction)})
     model_table = pd.DataFrame(metrics_rows)
@@ -755,6 +891,7 @@ def run() -> None:
     for model_name, prediction in predictions.items():
         column_name = model_name.lower().replace(" ", "_").replace("+", "plus")
         analysis_matrix[f"oof_{column_name}"] = prediction
+    analysis_matrix["cv_fold"] = cv_fold
     analysis_matrix.to_parquet(output_dir / "analysis_matrix.parquet", index=False)
 
     within_repo_frames = []
@@ -764,7 +901,7 @@ def run() -> None:
         repo_table = grouped_auc(analysis_matrix, column_name, "repo_id", "high_effort", min_group=10)
         repo_table["model"] = model_name
         within_repo_frames.append(repo_table)
-        agent_table = grouped_auc(analysis_matrix, column_name, "agent", "high_effort", min_group=50)
+        agent_table = same_fold_grouped_auc(analysis_matrix, column_name, "agent", "high_effort", min_group=50)
         agent_table["model"] = model_name
         within_agent_frames.append(agent_table)
     within_repo = pd.concat(within_repo_frames, ignore_index=True)

@@ -1,2 +1,2 @@
 comparison,ci90_low,ci90_high,equivalent_within_0p01,equivalent_within_0p02
-full minus context,-0.002631976132327657,0.012375613889075267,False,True
+full minus context,0.000946125288695554,0.01366022103600481,False,True
