@@ -52,6 +52,7 @@ bash download_aidev.sh data/raw
 ./venv/bin/python run_analysis_v2.py --data-dir data/raw --output-dir results_v2
 ./venv/bin/python robustness_addenda.py --data-dir data/raw --output-dir results_v2
 ./venv/bin/python revision_addenda.py --data-dir data/raw --output-dir results_v2
+./venv/bin/python merge_opening_sensitivity.py --data-dir data/raw --output-dir results_v2
 ./venv/bin/python make_architecture_figure.py
 ```
 

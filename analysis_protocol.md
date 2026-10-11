@@ -187,7 +187,7 @@ byte-identical. Only `gate_emergence.csv` changed (new layout), plus new tables.
    `merge_opening_sensitivity.csv`). For the 44 PRs whose opening commit is a
    merge-message commit (88 feedback events, 9 positives), the checkpoint was
    re-selected as the first non-empty non-merge commit (32 PRs; 12 have none) with
-   cohort and folds fixed: pooled AUCs identical to four decimals (full 0.8125,
+   cohort and folds fixed: pooled AUCs differ by less than 0.0001 (full 0.8125,
    context 0.8061), full-minus-context +0.0064 [-0.0002, 0.0147] vs +0.0063
    [-0.0003, 0.0146], within-repository full median 0.557 vs 0.556, matched global
    coverage 56.91% vs 57.13%, local 16.27% vs 16.26%, agent-adjusted any-of-five
