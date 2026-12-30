@@ -1,7 +1,8 @@
 # Replication package: Triage Is Not Authority
 
-Anonymized replication package for the SANER 2027 submission
-"Triage Is Not Authority: Dual-Control Reviewability Budgets for Coding-Agent Pull Requests."
+Replication package for the paper "Triage Is Not Authority: Dual-Control Reviewability
+Budgets for Coding-Agent Pull Requests" by Aditi Patodiya, accepted at the Agentic AI for
+Software Engineering Track of SANER 2027.
 
 ## Contents
 
@@ -22,6 +23,13 @@ Anonymized replication package for the SANER 2027 submission
   prevalence among instant merges, the single-source attribution models and
   outcome-threshold robustness (paper Table III), the 90% cluster-bootstrap interval for the full-minus-context AUC difference (`equivalence_tost.csv`, kept under its original name),
   and the repository-adjusted gate contrast.
+- `repository_sensitivity.py` — post-review sensitivity checks: leave-one-repository-out
+  gate enrichment, results without the repository that holds most test-deletion flags,
+  results with Copilot PRs removed from the evaluation, coverage by type of feedback event
+  (formal reviews, inline comments, issue comments), and the gated and ungated rates at the
+  same agent mix. Run it after the scripts above.
+- `snapshot_auc.py` — pooled AUC of the full model on the first-listed and the repaired
+  snapshot, with cohort and folds fixed. Needs the raw data.
 - `run_analysis.py` — the superseded v1 pipeline (first-listed-commit snapshot),
   retained because the paper's Section V-A quantifies the v1 hazard against it.
 - `reviewability/features.py` — pure, unit-tested feature module (path taxonomies,
@@ -53,6 +61,8 @@ bash download_aidev.sh data/raw
 ./venv/bin/python robustness_addenda.py --data-dir data/raw --output-dir results_v2
 ./venv/bin/python revision_addenda.py --data-dir data/raw --output-dir results_v2
 ./venv/bin/python merge_opening_sensitivity.py --data-dir data/raw --output-dir results_v2
+./venv/bin/python repository_sensitivity.py --data-dir data/raw --output-dir results_v2
+./venv/bin/python snapshot_auc.py --data-dir data/raw --output-dir results_v2
 ./venv/bin/python make_architecture_figure.py
 ```
 
@@ -63,7 +73,7 @@ All pipelines are seeded (SEED=42); results reproduce exactly.
 | Paper location | Source file(s) |
 |---|---|
 | Sec. IV-B cohort flow and Sec. IV-C ordering | `results_v2/summary.json` (`cohort_flow`), `snapshot_ordering.csv` |
-| Sec. V-A fixed-cohort snapshot contrast (post hoc) | `snapshot_contrast.csv`, `snapshot_contrast_transitions.csv` |
+| Sec. V-A fixed-cohort snapshot contrast and AUC (post hoc) | `snapshot_contrast.csv`, `snapshot_contrast_transitions.csv`, `snapshot_auc.csv` |
 | Sec. V-D gate emergence (ever-triggered, merge commits excluded by message) and Sec. VII opening-on-merge sensitivity | `gate_emergence.csv`, `gate_emergence_opening_on_merge.csv`, `merge_opening_sensitivity.csv` (from `merge_opening_sensitivity.py`) |
 | Table I (cohort by agent) | `agent_descriptives.csv` |
 | Table II (model performance, within-repo, GBM) | `model_performance.csv`, `within_repo_auc_summary.csv`, `learner_robustness.csv` |
@@ -73,6 +83,7 @@ All pipelines are seeded (SEED=42); results reproduce exactly.
 | Sec. V-C decomposition and local refits | `per_repo_decomposition.csv`, `local_refit.csv`, `local_refit_summary.csv`, `local_refit_by_size.csv`, `within_repo_subset_summary.csv`, `local_matched_random.csv`, `local_policy_sensitivity.csv`, `learner_oof_scores.csv`, `count_target_models.csv` |
 | Table V (gates, adjusted diffs, repository-adjusted row, queue overlap) | `gate_analysis.csv`, `gate_stratified.csv`, `gate_repo_adjusted.csv`, `gate_queue_overlap.csv`, `gate_enrichment.csv` |
 | Sec. V-D instant merges and gate emergence | `instant_merge_gates.csv`, `gate_emergence.csv` |
+| Sec. V-B to V-D single-repository checks, Sec. V-D rates at the same agent mix, Sec. V-E ever-gated share, Sec. VII Copilot and formal-review checks | `repository_sensitivity.csv` |
 | Table VI (dual-control simulation) | `dual_control_sim.csv` |
 | Sec. V-A v1 hazard numbers | `results/summary.json`, `results/analysis_matrix.parquet` |
 

@@ -2,6 +2,52 @@
 
 This document records the executed analysis. It is not a preregistration; it was frozen after the schema audit and before manuscript interpretation was finalized.
 
+## Camera-ready (2026-12-15) — repository and agent sensitivity
+
+Post-review additions, not prespecified, made after the reviews asked for a
+leave-one-repository-out check of the test-deletion result. No earlier number changed
+(`analysis_matrix.parquet` and every existing table are byte-identical); one script,
+`repository_sensitivity.py`, writes one new table, `repository_sensitivity.csv`.
+
+1. Protocols. "stored" keeps the primary out-of-fold scores and removes rows from the
+   evaluation only; "refit" removes the rows first, then reassigns folds and refits.
+2. Dominant repository, identified by rule (most test-deletion PRs): 4,200 Codex PRs,
+   20.4% of the cohort, no human feedback event, 501 of the 802 test-deletion flags.
+   Held out, it is scored from other repositories in its language, where 20.3% of the
+   training PRs are high effort. Without it within-Codex AUC is 0.521 (full) and 0.448
+   (context-only), stored scores, against 0.368 and 0.314.
+3. Results without it. Refit pooled AUC: agent-only 0.779, context-only 0.785, full
+   0.796; full minus context +0.011 (95% CI 0.003-0.019), an interval that excludes
+   zero where the full-cohort one (+0.006) includes it. Matched-load coverage, global
+   against local: 46.0% and 16.3% on stored scores, 47.8% and 15.9% after the refit,
+   random 15.0%, load 15.5%.
+4. Gate enrichment without it, stored then refit. Local test deletion 2.66x
+   (2.23-3.04) and 3.65x (3.19-4.07); local any-of-five 1.51x (1.33-1.70) and 1.39x
+   (1.21-1.57); global any-of-five 1.19x (0.99-1.39) and 1.18x (0.97-1.36), intervals
+   that include 1 where the full-cohort one (1.04-1.55) does not; global test deletion
+   1.60x (1.13-2.10) and 1.84x (1.28-2.37). Removing any other single repository
+   leaves local test deletion at 3.53-3.56x and local any-of-five at 1.90-1.98x.
+5. Copilot PRs removed from the evaluation, stored scores: within-repository median of
+   the full model 0.552 over 120 repositories; matched-load coverage 48.9% global
+   against 18.9% local; without the dominant repository as well, 35.8% against 18.9%.
+6. PRs that ever trigger a gate are 22.1% of the cohort (4,556), against 17.6% at the
+   opening checkpoint. This is a share of PRs; the dual-control simulation was not
+   re-run at later checkpoints.
+7. Added 2026-12-24, post hoc: matched-load coverage counted separately for formal review
+   submissions, inline review comments and issue comments. The rankings and queues are
+   unchanged; only the events counted differ. Full cohort, global against local (random):
+   formal reviews 54.7% and 16.8% (15.2%), inline comments 59.8% and 17.4% (15.4%), issue
+   comments 57.8% and 13.7% (14.2%).
+8. Added 2026-12-24: the two high-effort rates behind the agent-adjusted any-of-five
+   contrast, both at the agent mix of the gated PRs: 22.0% gated, 22.2% ungated. Their
+   difference is the -0.23 pp already in `gate_stratified.csv`.
+9. Added 2026-12-30, post hoc (`snapshot_auc.py`, `snapshot_auc.csv`): with cohort, folds and
+   model fixed, the full model reaches pooled AUC 0.8130 on the first-listed snapshot and
+   0.8125 on the repaired one (difference -0.0005, 95% CI -0.0046 to 0.0048). The paper now
+   quotes this pair; it earlier quoted the v1 pipeline's 0.813, whose cohort differs.
+10. Note on the opening-on-merge check (Revision 5d): of the 32 re-selected checkpoints, 29
+    precede all human feedback in the timeline and 3 do not (`merge_opening_sensitivity.csv`).
+
 ## Revision 5 (2026-10-10) — after the third external review
 
 Four corrections, decided before their results were seen, then one full rerun.
@@ -200,7 +246,7 @@ Paper wording in the same pass: contribution 2 names the coverage metric and the
 queue-overlap evidence; "mean within-repository AUC" labelled; RQ3 paragraph split;
 the 65-PR final-diff sentence removed.
 
-## Revision 4 (2026-08-21) — current analysis
+## Revision 4 (2026-08-21) — superseded by Revision 5
 
 The primary cohort now requires that the opening snapshot verifiably precedes any human
 feedback, so that every feature is checkpoint-visible before the outcome can begin. AIDev has
@@ -233,7 +279,8 @@ moved by at most 0.01 AUC and one coverage point; every direction held.
 
 An internal review of the v1 analysis found that 96.8% of Copilot pull requests open with a
 zero-line "Initial plan" commit, so the v1 "first listed commit" snapshot described an empty
-diff for 17.5% of the cohort and 51.5% of primary-outcome positives, and the v1 model partly
+diff for 17.5% of the cohort and 49.1% of primary-outcome positives (2,083 of
+4,239; this entry first said 51.5%, which is Copilot's share of those positives), and the v1 model partly
 learned agent identity rather than change properties (within-repository out-of-fold AUC ≈ 0.57).
 The v1 hard-gate contrast (11.1% vs 21.0%) also reversed within four of five agent strata
 (Simpson's paradox driven by the same artifact), the coded gate did not match the described
